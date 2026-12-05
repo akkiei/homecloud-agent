@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/auth"
 	"github.com/akkiei/homecloud-agent/internal/config"
 	"github.com/akkiei/homecloud-agent/internal/files"
@@ -45,6 +46,7 @@ type agentEnv struct {
 	logger      *slog.Logger
 	setup       http.Handler
 	transfers   func(http.Handler) http.Handler
+	audit       *audit.Log
 	paused      bool
 }
 
@@ -104,7 +106,7 @@ func newAgent(env agentEnv) (*agent, error) {
 	a.uploads = upload.New(a.files, files.UploadLimits{
 		MaxBytes:     int64(cfg.MaxUploadGB) << 30,
 		MinFreeBytes: uint64(cfg.MinFreeSpaceGB) << 30,
-	}, logger)
+	}, logger, env.audit)
 	if a.authn, err = newAuthenticator(cfg, sec, f.devNoAuth, logger); err != nil {
 		return nil, fmt.Errorf("set up authentication: %w", err)
 	}
@@ -196,6 +198,7 @@ func (a *agent) run(ctx context.Context, ready func()) error {
 			Thumbs:        a.thumbs,
 			Setup:         a.env.setup,
 			Transfers:     a.env.transfers,
+			Audit:         a.env.audit,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

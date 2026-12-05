@@ -18,6 +18,7 @@ import (
 
 	"github.com/disintegration/imaging"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/auth"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/pathguard"
@@ -501,5 +502,46 @@ func TestZipDownload(t *testing.T) {
 	}
 	if r := e.do(t, http.MethodPost, "/api/v1/zip/sign", map[string]any{"paths": []string{"/photos/../docs"}}); r.Code != http.StatusBadRequest {
 		t.Fatalf("traversal sign = %d", r.Code)
+	}
+}
+
+func TestChangesAreAudited(t *testing.T) {
+	e := newFileEnv(t, devAuth(t))
+	dir := t.TempDir()
+	auditLog, err := audit.Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Dir(e.photos)
+	reg := shares.NewRegistry(shares.Policy{}, []shares.Share{
+		{ID: "photos", Name: "Photos", Path: mustReal(t, e.photos)},
+		{ID: "docs", Name: "Docs", Path: mustReal(t, filepath.Join(base, "Docs")), ReadOnly: true},
+	}, func([]shares.Share) error { return nil })
+	e.handler = NewRouter(Options{
+		Logger: discard(), Hosts: NewHostList(testHost), Auth: e.auth, Audit: auditLog,
+		Files: files.New(reg, discard(), files.Options{TrashRetention: time.Hour}),
+	})
+
+	body, _ := json.Marshal(map[string]string{"from": "/photos/a.txt", "to": "/photos/b.txt"})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/files/move", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("CF-Connecting-IP", "203.0.113.7")
+	rec := httptest.NewRecorder()
+	e.handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("move = %d", rec.Code)
+	}
+	if err := auditLog.Close(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "audit.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := string(data)
+	for _, want := range []string{`"msg":"move"`, `"from":"/photos/a.txt"`, `"to":"/photos/b.txt"`, `"ip":"203.0.113.7"`, `"token":"dev-no-auth"`} {
+		if !strings.Contains(line, want) {
+			t.Errorf("audit line %q missing %s", line, want)
+		}
 	}
 }

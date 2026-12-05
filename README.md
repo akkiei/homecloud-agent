@@ -92,6 +92,7 @@ SmartScreen warns on first run (*More info → Run anyway*).
 | `internal/tunnel` | Runs `cloudflared`, reads the public URL, restarts with backoff |
 | `internal/webapi` | Pairing, heartbeat and offline calls to the web app |
 | `internal/server` | HTTP routes, Host/Origin guards, error codes, auth hook |
+| `internal/audit` | `audit.log`: who changed what, with token id and client IP |
 | `internal/logging` | Rotating JSON log in `%LOCALAPPDATA%\HomeCloud\logs` |
 
 ## Where the agent keeps files
