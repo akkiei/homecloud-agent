@@ -23,9 +23,9 @@ const (
 	maxBatchItems = 1000
 )
 
-func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, th *thumbs.Service, logger *slog.Logger) {
+func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, th *thumbs.Service, transfers func(http.Handler) http.Handler, logger *slog.Logger) {
 	h := &fileHandlers{svc: svc, auth: auth, logger: logger}
-	h.media = &mediaHandlers{files: svc, thumbs: th, auth: auth, logger: logger, fail: h.fail, jobs: map[string]zipJob{}}
+	h.media = &mediaHandlers{files: svc, thumbs: th, auth: auth, logger: logger, fail: h.fail, jobs: map[string]zipJob{}, transfers: transfers}
 	mountMedia(r, h.media)
 
 	r.Group(func(r chi.Router) {
@@ -41,7 +41,7 @@ func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, th *thumbs
 		r.Post("/trash/restore", h.restore)
 		r.Post("/trash/empty", h.emptyTrash)
 	})
-	r.With(auth.SignedURL("dl")).Get("/dl", h.download)
+	r.With(auth.SignedURL("dl"), transfers).Get("/dl", h.download)
 }
 
 type fileHandlers struct {

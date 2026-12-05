@@ -10,3 +10,6 @@
 Thumbs.db
 .idea/
 .vscode/
+
+# go-winres output (generated in CI)
+/cmd/homecloud/rsrc_windows_*.syso

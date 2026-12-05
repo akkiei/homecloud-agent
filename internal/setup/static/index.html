@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>HomeCloud on this laptop</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>HomeCloud on this laptop</h1>
+    <p id="status" class="status" role="status">Loading…</p>
+  </header>
+
+  <main>
+    <p id="token-error" class="notice error" hidden>
+      This page must be opened from the HomeCloud tray icon: right-click it and choose
+      <strong>Manage shared folders…</strong>.
+    </p>
+
+    <section id="pair-section" hidden>
+      <h2><span class="step">1</span> Connect to your site</h2>
+      <p>Sign in to your HomeCloud site, open <strong>Settings → Pair laptop</strong>, and enter its address and the code here.</p>
+      <form id="pair-form">
+        <label>Site address
+          <input id="site-url" type="url" placeholder="https://homecloud-you.vercel.app" required autocomplete="url">
+        </label>
+        <label>Pairing code
+          <input id="pair-code" placeholder="ABCD-2345" required autocomplete="off" autocapitalize="characters" maxlength="12">
+        </label>
+        <button type="submit" id="pair-button">Connect</button>
+        <p id="pair-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="check-section" hidden>
+      <h2>Connection</h2>
+      <ul class="checks">
+        <li id="check-paired">Paired with your site</li>
+        <li id="check-tunnel">Public address ready</li>
+        <li id="check-heartbeat">Site knows this laptop is online</li>
+        <li id="check-public">Reachable from the internet</li>
+      </ul>
+      <p id="open-site" hidden>Open <a id="site-link" target="_blank" rel="noopener"></a> on your phone and sign in.</p>
+      <details>
+        <summary>Pair again</summary>
+        <p>Use this for a new site or after signing out everywhere. Create a new code on the site first.</p>
+        <button type="button" id="repair-button" class="secondary">Show the pairing form</button>
+      </details>
+    </section>
+
+    <section id="shares-section">
+      <h2><span class="step" id="shares-step">2</span> Shared folders</h2>
+      <p>Only the folders listed here can be reached from your site. Removing a folder stops sharing it; its files stay on the laptop.</p>
+      <ul id="share-list" class="shares"></ul>
+      <form id="add-form" class="card">
+        <h3>Add a folder</h3>
+        <label for="add-path">Full path</label>
+        <div class="row">
+          <input id="add-path" placeholder="D:\Pictures" required autocomplete="off" spellcheck="false">
+          <button type="button" id="browse-button" class="secondary">Browse…</button>
+        </div>
+        <label>Name shown on the site
+          <input id="add-name" placeholder="Photos" required maxlength="64">
+        </label>
+        <label class="check"><input type="checkbox" id="add-readonly"> Read-only (view and download only)</label>
+        <button type="submit">Share this folder</button>
+        <p id="add-error" class="error" role="alert"></p>
+      </form>
+    </section>
+
+    <section id="options-section">
+      <h2>Options</h2>
+      <label class="check" id="autostart-row"><input type="checkbox" id="opt-autostart"> Start HomeCloud when I sign in to Windows</label>
+      <label>Keep the laptop awake
+        <select id="opt-keepawake">
+          <option value="during-transfers">During uploads and downloads</option>
+          <option value="always-while-online">Whenever HomeCloud is running</option>
+          <option value="never">Never</option>
+        </select>
+      </label>
+      <p class="hint">Closing the lid still puts the laptop to sleep. To keep sharing with the lid closed, set
+        <em>When I close the lid</em> to <em>Do nothing</em> while plugged in.
+        <button type="button" id="power-button" class="link">Open power settings</button></p>
+      <p id="options-error" class="error" role="alert"></p>
+    </section>
+  </main>
+
+  <footer id="version"></footer>
+  <script src="app.js"></script>
+</body>
+</html>

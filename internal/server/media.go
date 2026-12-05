@@ -32,6 +32,8 @@ type mediaHandlers struct {
 	logger *slog.Logger
 	fail   func(http.ResponseWriter, *http.Request, error)
 
+	transfers func(http.Handler) http.Handler
+
 	mu   sync.Mutex
 	jobs map[string]zipJob
 }
@@ -45,7 +47,7 @@ type zipJob struct {
 func mountMedia(r chi.Router, h *mediaHandlers) {
 	r.With(h.auth.SignedURL("thumb")).Get("/thumb", h.thumb)
 	r.With(h.auth.Bearer).Post("/zip/sign", h.signZip)
-	r.With(h.auth.SignedURL("zip")).Get("/zip", h.zip)
+	r.With(h.auth.SignedURL("zip"), h.transfers).Get("/zip", h.zip)
 }
 
 // thumbLinks returns the grid thumbnail and full-screen preview URLs for

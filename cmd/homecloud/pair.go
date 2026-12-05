@@ -13,31 +13,28 @@ import (
 	"github.com/akkiei/homecloud-agent/internal/webapi"
 )
 
+var errSiteURL = errors.New("pair: invalid site address")
+
 // pairAgent swaps a one-time code from the website for the agent key and
 // the site's public key, then saves them. Pairing again replaces both.
-func pairAgent(ctx context.Context, cfgPath, secretsPath, siteURL, code string) error {
+func pairAgent(ctx context.Context, store *config.Store, secretsPath, siteURL, code string) error {
 	code = normalizeCode(code)
+	siteURL = strings.TrimSuffix(strings.TrimSpace(siteURL), "/")
 	if siteURL == "" || code == "" {
-		return errors.New("both -pair-url and -pair-code are required")
+		return errors.New("both the site address and the pairing code are required")
+	}
+	candidate := store.Get()
+	candidate.WebBaseURL = siteURL
+	if err := candidate.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", errSiteURL, err)
 	}
 
-	cfg, err := config.Load(cfgPath)
-	if errors.Is(err, config.ErrNotFound) {
-		cfg = config.Default()
-	} else if err != nil {
-		return err
-	}
-	cfg.WebBaseURL = strings.TrimSuffix(siteURL, "/")
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-
-	res, err := webapi.NewClient(cfg.WebBaseURL).Pair(ctx, code)
+	res, err := webapi.NewClient(siteURL).Pair(ctx, code)
 	if err != nil {
 		return err
 	}
-	if res.WebBaseURL != "" && !sameOrigin(res.WebBaseURL, cfg.WebBaseURL) {
-		return fmt.Errorf("site reports its address as %s, not %s", res.WebBaseURL, cfg.WebBaseURL)
+	if res.WebBaseURL != "" && !sameOrigin(res.WebBaseURL, siteURL) {
+		return fmt.Errorf("site reports its address as %s, not %s", res.WebBaseURL, siteURL)
 	}
 	if _, err := auth.ParsePublicKey(res.PublicKey); err != nil {
 		return err
@@ -55,7 +52,7 @@ func pairAgent(ctx context.Context, cfgPath, secretsPath, siteURL, code string) 
 	if err := secrets.Save(secretsPath, sec); err != nil {
 		return err
 	}
-	return config.Save(cfgPath, cfg)
+	return store.Update(func(c *config.Config) { c.WebBaseURL = siteURL })
 }
 
 // normalizeCode accepts the code as typed: any case, with spaces or dashes.

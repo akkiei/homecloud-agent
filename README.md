@@ -19,7 +19,7 @@ lives in the separate `homecloud-web` repo. The full design is in [docs/plan.md]
 | --- | --- |
 | `make check` | gofmt check, `go vet` for the host and Windows, all tests |
 | `make test` | Tests only |
-| `make build-windows` | Builds `dist/HomeCloud.exe` (no console window) |
+| `make build-windows` | Builds `dist/HomeCloud.exe` (no console window, no icon; CI embeds the icon) |
 | `make run` | Runs the agent locally with `dev/config.json`, logs to the terminal, without access-token checks or tunnel |
 
 For `make run`, create `dev/config.json` (git-ignored) from
@@ -50,6 +50,28 @@ API calls need an access token from the web app (`pnpm -s dev-token` prints one)
 the signed `downloadUrl` from listings. POST bodies must be `application/json`. Requests with a
 foreign `Origin` or an unexpected `Host` header are refused, and CORS allows only `webBaseUrl`.
 
+## First run and the setup page
+
+On first start the agent creates `config.json`, then opens `http://127.0.0.1:8787/setup/`
+in the browser. That page pairs the laptop with the site and manages shared folders. Later it opens
+from the tray icon (**Manage shared folders…**). It answers only on the loopback address, checks
+`Origin`, and needs a one-time token that the tray puts in the URL fragment. For local work,
+`-print-setup-url` prints that address instead of opening a browser, and `-no-browser` skips it.
+
+Pairing from the page restarts the agent in-process with the new keys. Shared folders change live.
+
+## Releases
+
+Pushing a tag such as `v1.0.0` runs `.github/workflows/release.yml` on `windows-latest`. It embeds
+the icon and version (`go-winres`) and builds the exe. It downloads `cloudflared` and an LGPL
+`ffmpeg` pinned by SHA-256 in [installer/deps.json](installer/deps.json), compiles
+`HomeCloud-Setup-<version>.exe` with Inno Setup and attaches it to a GitHub Release.
+`installer-check.yml` builds the same installer without publishing it whenever packaging files
+change. If a pinned download disappears upstream, update its URL and SHA-256 in `deps.json`.
+
+The installer is per-user (`%LOCALAPPDATA%\Programs\HomeCloud`, no admin rights) and unsigned, so
+SmartScreen warns on first run (*More info → Run anyway*).
+
 ## Layout
 
 | Path | Contents |
@@ -63,6 +85,10 @@ foreign `Origin` or an unexpected `Host` header are refused, and CORS allows onl
 | `internal/secrets` | `secrets.dat`, encrypted with DPAPI on Windows |
 | `internal/thumbs` | Thumbnail and preview JPEGs (pure Go; HEIC via `ffmpeg`), 2 GB disk cache |
 | `internal/upload` | tus uploads (tusd v2), one handler per share, temp files on the share's drive |
+| `internal/setup` | Local setup and shared-folder page (`/setup`, loopback only, token required) |
+| `internal/tray` | Windows tray icon and menu |
+| `internal/power` | Keep-awake during transfers, sleep and resume events |
+| `internal/desktop` | Open links and folders, folder picker, start at sign-in, single instance |
 | `internal/tunnel` | Runs `cloudflared`, reads the public URL, restarts with backoff |
 | `internal/webapi` | Pairing, heartbeat and offline calls to the web app |
 | `internal/server` | HTTP routes, Host/Origin guards, error codes, auth hook |

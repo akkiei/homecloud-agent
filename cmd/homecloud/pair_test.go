@@ -45,7 +45,8 @@ func TestPairAgentSavesKeysAndConfig(t *testing.T) {
 	cfgPath, secPath := filepath.Join(dir, "config.json"), filepath.Join(dir, "secrets.dat")
 
 	// httptest serves plain http on 127.0.0.1, which config accepts.
-	if err := pairAgent(context.Background(), cfgPath, secPath, site.URL, "abcd-2345"); err != nil {
+	store := config.NewStore(cfgPath, config.Default())
+	if err := pairAgent(context.Background(), store, secPath, site.URL, "abcd-2345"); err != nil {
 		t.Fatalf("pairAgent: %v", err)
 	}
 	cfg, err := config.Load(cfgPath)
@@ -73,7 +74,8 @@ func TestPairAgentRefusals(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			cfgPath := filepath.Join(dir, "config.json")
-			if err := pairAgent(context.Background(), cfgPath, filepath.Join(dir, "s.dat"), tt.url, tt.code); err == nil {
+			store := config.NewStore(cfgPath, config.Default())
+			if err := pairAgent(context.Background(), store, filepath.Join(dir, "s.dat"), tt.url, tt.code); err == nil {
 				t.Fatal("pairAgent succeeded")
 			}
 			if _, err := config.Load(cfgPath); err != config.ErrNotFound {
