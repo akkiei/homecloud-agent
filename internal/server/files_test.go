@@ -72,10 +72,10 @@ func newFileEnv(t *testing.T, auth Authenticator) *fileEnv {
 
 	return &fileEnv{
 		handler: NewRouter(Options{
-			Logger:       discard(),
-			AllowedHosts: []string{testHost},
-			Files:        svc,
-			Auth:         auth,
+			Logger: discard(),
+			Hosts:  NewHostList(testHost),
+			Files:  svc,
+			Auth:   auth,
 		}),
 		photos: photos,
 		auth:   auth,
@@ -360,7 +360,7 @@ func TestListingLinksWork(t *testing.T) {
 }
 
 func TestCORS(t *testing.T) {
-	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{testHost}, AllowedOrigin: "https://home.vercel.app"})
+	h := NewRouter(Options{Logger: discard(), Hosts: NewHostList(testHost), AllowedOrigin: "https://home.vercel.app"})
 	preflight := func(origin string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodOptions, "/api/v1/files", nil)
 		req.Header.Set("Origin", origin)

@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/akkiei/homecloud-agent/internal/shares"
 )
@@ -38,6 +39,9 @@ const (
 
 type Tunnel struct {
 	Mode TunnelMode `json:"mode"`
+	// Hostname is the fixed public host of a named tunnel, such as
+	// files.example.com. Its token is stored in secrets.dat.
+	Hostname string `json:"hostname,omitempty"`
 }
 
 type Config struct {
@@ -115,7 +119,11 @@ func (c Config) Validate() error {
 		return err
 	}
 	switch c.Tunnel.Mode {
-	case TunnelQuick, TunnelNamed:
+	case TunnelQuick:
+	case TunnelNamed:
+		if c.Tunnel.Hostname == "" || strings.ContainsAny(c.Tunnel.Hostname, "/:") {
+			return fmt.Errorf("%w: tunnel.hostname must be a host name such as files.example.com in named mode", ErrInvalid)
+		}
 	default:
 		return fmt.Errorf("%w: tunnel.mode must be %q or %q", ErrInvalid, TunnelQuick, TunnelNamed)
 	}

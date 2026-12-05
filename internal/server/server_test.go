@@ -14,7 +14,7 @@ import (
 
 func TestHealth(t *testing.T) {
 	started := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	h := NewRouter(Options{Version: "1.2.3", StartedAt: started, Logger: discard(), AllowedHosts: []string{testHost}})
+	h := NewRouter(Options{Version: "1.2.3", StartedAt: started, Logger: discard(), Hosts: NewHostList(testHost)})
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
@@ -32,7 +32,7 @@ func TestHealth(t *testing.T) {
 }
 
 func TestUnknownRouteReturnsJSON404(t *testing.T) {
-	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{testHost}})
+	h := NewRouter(Options{Logger: discard(), Hosts: NewHostList(testHost)})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup", nil))
 
@@ -68,7 +68,7 @@ const testHost = "example.com"
 func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
 
 func TestHostGuard(t *testing.T) {
-	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{"127.0.0.1:8787"}})
+	h := NewRouter(Options{Logger: discard(), Hosts: NewHostList("127.0.0.1:8787")})
 	tests := []struct {
 		host string
 		want int
@@ -87,6 +87,23 @@ func TestHostGuard(t *testing.T) {
 		}
 	}
 
+	h2 := NewHostList("127.0.0.1:8787")
+	h2.SetDynamic("Bright-Fox.trycloudflare.com")
+	tunnel := NewRouter(Options{Logger: discard(), Hosts: h2})
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+	req.Host = "bright-fox.trycloudflare.com"
+	rec0 := httptest.NewRecorder()
+	tunnel.ServeHTTP(rec0, req)
+	if rec0.Code != http.StatusOK {
+		t.Fatalf("tunnel host: status = %d", rec0.Code)
+	}
+	h2.SetDynamic("")
+	rec0 = httptest.NewRecorder()
+	tunnel.ServeHTTP(rec0, req)
+	if rec0.Code != http.StatusForbidden {
+		t.Fatalf("old tunnel host after reset: status = %d", rec0.Code)
+	}
+
 	none := NewRouter(Options{Logger: discard()})
 	rec := httptest.NewRecorder()
 	none.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
@@ -96,7 +113,7 @@ func TestHostGuard(t *testing.T) {
 }
 
 func TestOriginGuard(t *testing.T) {
-	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{testHost}, AllowedOrigin: "https://home.vercel.app/"})
+	h := NewRouter(Options{Logger: discard(), Hosts: NewHostList(testHost), AllowedOrigin: "https://home.vercel.app/"})
 	tests := []struct {
 		origin string
 		want   int

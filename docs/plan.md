@@ -447,8 +447,8 @@ V1 is about 19–24 focused days. That's a rough estimate, roughly 5–7 weeks o
 - [x] **M0 · Scaffold (0.5 d):** two repos, Next.js app, Go module, CI that tests on Linux and Windows and builds the exe
 - [x] **M1 · Agent core (4–4.5 d):** config, shares registry and add-folder policy, path guard + tests, file API (shares, list, stat, mkdir, move, trash, download with Range, read-only enforcement) on localhost. *Until M2 the file API is mounted only with `-dev-no-auth`, and `/dl` takes `?path=` instead of a signed `p/exp/sig`.*
 - [x] **M2 · Auth link (2 d):** Ed25519 keys, `/api/agent/token`, JWT verify and signed URLs on the agent, CORS. *Until pairing (M4), the agent takes the public key with `-import-web-public-key`, and `pnpm dev-token` mints tokens for testing.*
-- [ ] **M3 · Tunnel + status (2 d):** cloudflared manager, heartbeat/offline, Redis keys, `/api/status`, status pill. *Done when the phone shows Online/Offline correctly.*
-- [ ] **M4 · Login + pairing (1.5 d):** login with rate limit, optional TOTP, pair-code flow
+- [x] **M3 · Tunnel + status (2 d):** cloudflared manager, heartbeat/offline, Redis keys, `/api/status`, status pill. *The status pill UI lands with the app shell in M5.*
+- [x] **M4 · Login + pairing (1.5 d):** login with rate limit, optional TOTP, pair-code flow. *Until the setup wizard (M8) the agent pairs with `-pair-url` and `-pair-code`.*
 - [ ] **M5 · File browser UI (3–4 d):** shares home, grid/list, breadcrumbs, selection, move/rename/delete, trash, read-only UI, mobile layout, PWA
 - [ ] **M6 · Uploads (2 d):** tusd + tus-js-client, per-share temp folders, upload sheet, wake lock, resuming after the tunnel URL changes
 - [ ] **M7 · Thumbnails + viewers (2 d):** thumbnail pool and cache, HEIC through ffmpeg, photo lightbox, PDF viewer, zip download
@@ -489,5 +489,6 @@ V1 is about 19–24 focused days. That's a rough estimate, roughly 5–7 weeks o
 - Path guard uses `GetFinalPathNameByHandle` on Windows, because `filepath.EvalSymlinks` stopped following junctions in Go 1.23. The `\\?\` prefix is left to Go's `os` package.
 - Next.js 16 instead of 15; `middleware.ts` becomes `proxy.ts`. Node 22 for the web app.
 - Added a Trash page and an `audit` package to the structure, and `logout-all` to the route folders.
+- M3/M4: the agent never starts the tunnel while `-dev-no-auth` is on. The tunnel host is added to the agent's `Host` allow-list at runtime. Without Upstash credentials the web app keeps state in memory in development and answers 503 in production. `proxy.ts` checks only the session cookie's signature; API routes also check `hc:sessionVersion`. In `.env.local`, every `$` in `OWNER_PASSWORD_HASH` must be written as `\$`, because Next.js expands `$` even inside quotes. Pairing again also clears the old agent's online status. Pair attempts are limited to 10 per IP per 15 minutes.
 - M2: agent secrets moved from a blob inside `config.json` to a separate DPAPI-encrypted `secrets.dat`, so saving shares never rewrites secrets. Added `APP_BASE_URL` for the token issuer. `/api/agent/token` requires a session cookie; until login exists (M4) no one can obtain a token from the site. `-dev-no-auth` now skips only the token check; signed URLs are always verified.
 - M1: stored shares that break the add-folder policy (for example after a hand edit of `config.json`) are kept in the config but never served. Every request passes a `Host` allow-list (blocks DNS rebinding) and an `Origin` check; POST bodies must be JSON. A trash batch is validated in full before anything moves.
