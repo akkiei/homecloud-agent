@@ -46,26 +46,40 @@ type Options struct {
 	Uploads http.Handler
 	// Thumbs makes image thumbnails; nil leaves them out.
 	Thumbs *thumbs.Service
+	// Setup serves the local setup page at /setup; it checks its own host,
+	// origin and token.
+	Setup http.Handler
+	// Transfers wraps downloads, zips and uploads, for keep-awake and the
+	// tray's transfer count. Nil leaves them unwrapped.
+	Transfers func(http.Handler) http.Handler
 }
 
 func NewRouter(opts Options) http.Handler {
 	r := chi.NewRouter()
 	r.Use(recoverer(opts.Logger))
 	r.Use(hostGuard(opts.Hosts))
-	r.Use(originGuard(opts.AllowedOrigin))
-	if opts.AllowedOrigin != "" {
-		r.Use(corsFor(opts.AllowedOrigin))
+	transfers := opts.Transfers
+	if transfers == nil {
+		transfers = func(h http.Handler) http.Handler { return h }
 	}
 
 	r.Route("/api/v1", func(r chi.Router) {
+		r.Use(originGuard(opts.AllowedOrigin))
+		if opts.AllowedOrigin != "" {
+			r.Use(corsFor(opts.AllowedOrigin))
+		}
 		r.Get("/health", health(opts))
 		if opts.Files != nil && opts.Auth != nil {
-			mountFiles(r, opts.Files, opts.Auth, opts.Thumbs, opts.Logger)
+			mountFiles(r, opts.Files, opts.Auth, opts.Thumbs, transfers, opts.Logger)
 			if opts.Uploads != nil {
-				r.With(opts.Auth.Bearer).Handle("/uploads/*", opts.Uploads)
+				r.With(opts.Auth.Bearer, transfers).Handle("/uploads/*", opts.Uploads)
 			}
 		}
 	})
+	if opts.Setup != nil {
+		r.Handle("/setup", opts.Setup)
+		r.Handle("/setup/*", opts.Setup)
+	}
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})

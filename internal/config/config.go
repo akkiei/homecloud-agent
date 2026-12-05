@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/akkiei/homecloud-agent/internal/shares"
 )
@@ -199,4 +201,42 @@ func writeAndSync(f *os.File, data []byte) error {
 		err = f.Sync()
 	}
 	return errors.Join(err, f.Close())
+}
+
+// Store serialises changes to config.json. Shares, options and pairing all
+// write the file, so each change is applied to the latest saved copy rather
+// than to a stale one held by its caller.
+type Store struct {
+	path string
+	mu   sync.Mutex
+	cfg  Config
+}
+
+func NewStore(path string, cfg Config) *Store {
+	return &Store{path: path, cfg: cfg}
+}
+
+func (s *Store) Path() string { return s.path }
+
+// Get returns a copy of the current config.
+func (s *Store) Get() Config {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c := s.cfg
+	c.Shares = slices.Clone(c.Shares)
+	return c
+}
+
+// Update applies fn to a copy, saves it, and keeps it only if saving works.
+func (s *Store) Update(fn func(*Config)) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.cfg
+	next.Shares = slices.Clone(s.cfg.Shares)
+	fn(&next)
+	if err := Save(s.path, next); err != nil {
+		return err
+	}
+	s.cfg = next
+	return nil
 }

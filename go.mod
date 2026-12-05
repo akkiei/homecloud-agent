@@ -19,3 +19,8 @@ require (
 	golang.org/x/image v0.48.0
 	golang.org/x/sync v0.25.0
 )
+
+require (
+	fyne.io/systray v1.12.2 // indirect
+	github.com/godbus/dbus/v5 v5.1.0 // indirect
+)

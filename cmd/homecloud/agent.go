@@ -36,39 +36,56 @@ const (
 	thumbCacheBytes    = 2 << 30
 )
 
-// agent holds the running parts of HomeCloud.
+// agentEnv is what stays the same across agent restarts.
+type agentEnv struct {
+	store       *config.Store
+	secretsPath string
+	dataDir     string
+	flags       flags
+	logger      *slog.Logger
+	setup       http.Handler
+	transfers   func(http.Handler) http.Handler
+	paused      bool
+}
+
+// agent holds the running parts of HomeCloud. It is rebuilt after pairing.
 type agent struct {
 	cfg       config.Config
+	env       agentEnv
 	logger    *slog.Logger
 	startedAt time.Time
 	addr      string
+	paired    bool
 
-	files   *files.Service
-	uploads *upload.Manager
-	thumbs  *thumbs.Service
-	hosts   *server.HostList
-	authn   server.Authenticator
-	tunnel  *tunnel.Manager     // nil when not paired, no binary, -dev-no-auth or -local-only
-	beat    *webapi.Heartbeater // nil when the agent is not advertised
+	registry *shares.Registry
+	files    *files.Service
+	uploads  *upload.Manager
+	thumbs   *thumbs.Service
+	hosts    *server.HostList
+	authn    server.Authenticator
+	tunnel   *tunnel.Manager     // nil when not paired, no binary, -dev-no-auth or -local-only
+	beat     *webapi.Heartbeater // nil when the agent is not advertised
 	// localURL is advertised instead of a tunnel URL with -local-only.
 	localURL string
 }
 
-func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, logger *slog.Logger) (*agent, error) {
-	sec, err := loadSecrets(secretsPath, logger)
+func newAgent(env agentEnv) (*agent, error) {
+	cfg, f, logger, dataDir := env.store.Get(), env.flags, env.logger, env.dataDir
+	sec, err := loadSecrets(env.secretsPath, logger)
 	if err != nil {
 		return nil, fmt.Errorf("load secrets: %w", err)
 	}
 
 	a := &agent{
 		cfg:       cfg,
+		env:       env,
 		logger:    logger,
 		startedAt: time.Now(),
 		addr:      net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port)),
 	}
 	a.hosts = server.NewHostList(a.addr, net.JoinHostPort("localhost", strconv.Itoa(cfg.Port)))
-	registry := newRegistry(cfg, cfgPath, dataDir, logger)
-	a.files = files.New(registry, logger, files.Options{
+	a.registry = newRegistry(env.store, dataDir, logger)
+	a.files = files.New(a.registry, logger, files.Options{
 		TrashRetention: time.Duration(cfg.TrashRetentionDays) * 24 * time.Hour,
 	})
 	ffmpeg, err := findTool(f.ffmpeg, "ffmpeg")
@@ -93,6 +110,7 @@ func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, 
 	}
 
 	paired := sec.AgentKey != "" && sec.WebPublicKey != "" && cfg.WebBaseURL != ""
+	a.paired = paired
 	switch {
 	case f.devNoAuth:
 		// Never expose an agent without token checks to the internet.
@@ -119,7 +137,21 @@ func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, 
 			OnURL:    a.onTunnelURL,
 		})
 	}
+	if a.beat != nil && env.paused {
+		a.beat.SetPaused(true)
+	}
 	return a, nil
+}
+
+// publicURL is where the site reaches this agent, or "" while unreachable.
+func (a *agent) publicURL() string {
+	switch {
+	case a.tunnel != nil:
+		return a.tunnel.URL()
+	case a.beat != nil:
+		return a.localURL
+	}
+	return ""
 }
 
 func tunnelToken(cfg config.Config, sec secrets.Secrets) string {
@@ -143,12 +175,14 @@ func (a *agent) heartbeatInfo() webapi.Heartbeat {
 	return webapi.Heartbeat{Version: version, FreeBytes: free, TotalBytes: total, StartedAt: a.startedAt.UTC()}
 }
 
-// run serves until ctx ends, then reports offline and shuts down.
-func (a *agent) run(ctx context.Context) error {
+// run serves until ctx ends, then reports offline and shuts down. ready is
+// called once the listener is open.
+func (a *agent) run(ctx context.Context, ready func()) error {
 	ln, err := net.Listen("tcp", a.addr)
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", a.addr, err)
 	}
+	ready()
 	srv := &http.Server{
 		Handler: server.NewRouter(server.Options{
 			Version:       version,
@@ -160,6 +194,8 @@ func (a *agent) run(ctx context.Context) error {
 			Auth:          a.authn,
 			Uploads:       a.uploads,
 			Thumbs:        a.thumbs,
+			Setup:         a.env.setup,
+			Transfers:     a.env.transfers,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -230,18 +266,17 @@ func findTool(explicit, name string) (string, error) {
 }
 
 // newRegistry builds the live share list. Share changes are saved back to
-// the config file.
-func newRegistry(cfg config.Config, path, dataDir string, logger *slog.Logger) *shares.Registry {
-	blocked := []string{filepath.Dir(path), dataDir}
+// the config file through the store.
+func newRegistry(store *config.Store, dataDir string, logger *slog.Logger) *shares.Registry {
+	cfg := store.Get()
+	blocked := []string{filepath.Dir(store.Path()), dataDir}
 	if exe, err := os.Executable(); err == nil {
 		blocked = append(blocked, filepath.Dir(exe))
 	} else {
 		logger.Warn("main: locate executable", "error", err)
 	}
 	persist := func(list []shares.Share) error {
-		next := cfg
-		next.Shares = list
-		return config.Save(path, next)
+		return store.Update(func(c *config.Config) { c.Shares = list })
 	}
 	reg := shares.NewRegistry(shares.DefaultPolicy(blocked...), cfg.Shares, persist)
 	for id, reason := range reg.Rejected() {

@@ -1,0 +1,63 @@
+name: release
+
+# Builds HomeCloud-Setup-<version>.exe and attaches it to a GitHub Release
+# when a version tag (v1.2.3) is pushed.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: Test
+        run: go test ./...
+
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Embed icon, manifest and version
+        shell: bash
+        run: |
+          go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --out cmd/homecloud/rsrc \
+            --product-version "${{ steps.v.outputs.version }}.0" --file-version "${{ steps.v.outputs.version }}.0"
+
+      - name: Build HomeCloud.exe
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=${{ steps.v.outputs.version }}" \
+            -o dist/HomeCloud.exe ./cmd/homecloud
+
+      - name: Fetch cloudflared and ffmpeg (SHA-256 pinned)
+        shell: pwsh
+        run: ./scripts/fetch-deps.ps1
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $find = { Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          $iscc = & $find
+          if (-not $iscc) { choco install innosetup --no-progress -y; $iscc = & $find }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          & $iscc.FullName "/DAppVersion=${{ steps.v.outputs.version }}" installer\homecloud.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "dist/HomeCloud-Setup-${{ steps.v.outputs.version }}.exe" \
+            --title "HomeCloud $GITHUB_REF_NAME" --generate-notes

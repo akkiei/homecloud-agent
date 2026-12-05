@@ -1,0 +1,13 @@
+{
+  "cloudflared": {
+    "version": "2026.12.0",
+    "url": "https://github.com/cloudflare/cloudflared/releases/download/2026.12.0/cloudflared-windows-amd64.exe",
+    "sha256": "d0e5ea55d46d0d28e5b55029f5a960b08751594634eb75e43652aeeb0082bcba"
+  },
+  "ffmpeg": {
+    "version": "n8.1.4 (LGPL)",
+    "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-03-12-48/ffmpeg-n8.1.4-win64-lgpl-8.1.zip",
+    "sha256": "d81f1df9a5a09e246d64e8b92e9f674bb05bde97765f7a2e4c138c0c1f6d003b",
+    "exeInZip": "ffmpeg-n8.1.4-win64-lgpl-8.1/bin/ffmpeg.exe"
+  }
+}

@@ -102,3 +102,29 @@ func TestSaveRefusesInvalidConfig(t *testing.T) {
 		t.Fatalf("invalid config was written: %v", err)
 	}
 }
+
+func TestStoreKeepsConcurrentChanges(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	s := NewStore(path, Default())
+	share := shares.Share{ID: "photos", Name: "Photos", Path: filepath.Join(t.TempDir(), "p")}
+
+	if err := s.Update(func(c *Config) { c.KeepAwake = KeepAwakeWhileOnline }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Update(func(c *Config) { c.Shares = append(c.Shares, share) }); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.KeepAwake != KeepAwakeWhileOnline || len(got.Shares) != 1 {
+		t.Fatalf("saved config lost a change: %+v", got)
+	}
+	if err := s.Update(func(c *Config) { c.Port = 1 }); err == nil {
+		t.Fatal("invalid update saved")
+	}
+	if s.Get().Port != 8787 {
+		t.Fatal("invalid update kept in memory")
+	}
+}

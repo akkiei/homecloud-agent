@@ -1,0 +1,49 @@
+name: installer-check
+
+# Builds the installer without publishing it whenever packaging changes, so
+# a broken Inno Setup script or a moved download shows up before a release.
+on:
+  push:
+    paths:
+      - "installer/**"
+      - "winres/**"
+      - "scripts/fetch-deps.ps1"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/installer-check.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Embed icon, manifest and version
+        shell: bash
+        run: go run github.com/tc-hib/go-winres@v0.3.3 make --in winres/winres.json --out cmd/homecloud/rsrc --product-version 0.0.0.1 --file-version 0.0.0.1
+      - name: Build HomeCloud.exe
+        shell: bash
+        env:
+          CGO_ENABLED: "0"
+        run: go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=0.0.0-ci" -o dist/HomeCloud.exe ./cmd/homecloud
+      - name: Fetch cloudflared and ffmpeg (SHA-256 pinned)
+        shell: pwsh
+        run: ./scripts/fetch-deps.ps1
+      - name: Build installer
+        shell: pwsh
+        run: |
+          $find = { Get-ChildItem "${env:ProgramFiles(x86)}\Inno Setup*\ISCC.exe", "$env:ProgramFiles\Inno Setup*\ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -First 1 }
+          $iscc = & $find
+          if (-not $iscc) { choco install innosetup --no-progress -y; $iscc = & $find }
+          if (-not $iscc) { throw "ISCC.exe not found" }
+          & $iscc.FullName "/DAppVersion=0.0.0" installer\homecloud.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with $LASTEXITCODE" }
+      - uses: actions/upload-artifact@v5
+        with:
+          name: HomeCloud-Setup-ci
+          path: dist/HomeCloud-Setup-0.0.0.exe

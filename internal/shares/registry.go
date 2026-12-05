@@ -54,6 +54,13 @@ func (r *Registry) List() []Share {
 	return slices.DeleteFunc(slices.Clone(r.list), func(s Share) bool { return r.rejected[s.ID] != nil })
 }
 
+// All returns every configured share, including rejected ones.
+func (r *Registry) All() []Share {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return slices.Clone(r.list)
+}
+
 // Rejected returns stored shares that are not served, with the reason.
 func (r *Registry) Rejected() map[string]error {
 	r.mu.RLock()
