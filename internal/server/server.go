@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -28,10 +29,9 @@ type Options struct {
 	StartedAt time.Time
 	Logger    *slog.Logger
 
-	// AllowedHosts lists the Host header values the agent answers, such as
-	// "127.0.0.1:8787" and later the tunnel host. An empty list refuses
-	// every request.
-	AllowedHosts []string
+	// Hosts lists the Host header values the agent answers: the loopback
+	// address plus the current tunnel host. A nil list refuses every request.
+	Hosts *HostList
 	// AllowedOrigin is the web app origin (webBaseUrl). Requests carrying
 	// any other Origin header are refused.
 	AllowedOrigin string
@@ -45,7 +45,7 @@ type Options struct {
 func NewRouter(opts Options) http.Handler {
 	r := chi.NewRouter()
 	r.Use(recoverer(opts.Logger))
-	r.Use(hostGuard(opts.AllowedHosts))
+	r.Use(hostGuard(opts.Hosts))
 	r.Use(originGuard(opts.AllowedOrigin))
 	if opts.AllowedOrigin != "" {
 		r.Use(corsFor(opts.AllowedOrigin))
@@ -66,17 +66,46 @@ func NewRouter(opts Options) http.Handler {
 	return r
 }
 
+// HostList holds fixed hosts plus one that changes at runtime (the tunnel
+// host, which is new on every quick-tunnel start).
+type HostList struct {
+	mu      sync.RWMutex
+	fixed   map[string]bool
+	dynamic string
+}
+
+func NewHostList(fixed ...string) *HostList {
+	l := &HostList{fixed: make(map[string]bool, len(fixed))}
+	for _, h := range fixed {
+		l.fixed[strings.ToLower(h)] = true
+	}
+	return l
+}
+
+// SetDynamic replaces the runtime host; "" removes it.
+func (l *HostList) SetDynamic(host string) {
+	l.mu.Lock()
+	l.dynamic = strings.ToLower(host)
+	l.mu.Unlock()
+}
+
+func (l *HostList) Allowed(host string) bool {
+	if l == nil {
+		return false
+	}
+	host = strings.ToLower(host)
+	l.mu.RLock()
+	defer l.mu.RUnlock()
+	return l.fixed[host] || (l.dynamic != "" && host == l.dynamic)
+}
+
 // hostGuard refuses requests whose Host header is not expected. This blocks
 // DNS rebinding: a web page that points its own hostname at 127.0.0.1 still
 // sends that hostname, not the agent's.
-func hostGuard(allowed []string) func(http.Handler) http.Handler {
-	set := make(map[string]bool, len(allowed))
-	for _, h := range allowed {
-		set[strings.ToLower(h)] = true
-	}
+func hostGuard(hosts *HostList) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !set[strings.ToLower(r.Host)] {
+			if !hosts.Allowed(r.Host) {
 				writeError(w, http.StatusForbidden, "host_not_allowed")
 				return
 			}

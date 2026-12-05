@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -144,6 +145,35 @@ func (s *Service) shareInfo(sh shares.Share) ShareInfo {
 	}
 	info.FreeBytes, info.TotalBytes = free, total
 	return info
+}
+
+// StorageTotals sums free and total space over the drives that hold shares,
+// counting each drive once.
+func (s *Service) StorageTotals() (free, total uint64) {
+	seen := map[string]bool{}
+	for _, sh := range s.shares.List() {
+		info := s.shareInfo(sh)
+		if !info.Available {
+			continue
+		}
+		key := volumeKey(sh.Path, info)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		free += info.FreeBytes
+		total += info.TotalBytes
+	}
+	return free, total
+}
+
+// volumeKey identifies a share's drive: its volume name on Windows, else
+// its disk size, which tells drives apart well enough for a status display.
+func volumeKey(path string, info ShareInfo) string {
+	if v := filepath.VolumeName(path); v != "" {
+		return strings.ToUpper(v)
+	}
+	return fmt.Sprint(info.TotalBytes)
 }
 
 // ListShares returns every served share with its availability and the free

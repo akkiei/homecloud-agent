@@ -23,6 +23,8 @@ type Secrets struct {
 	// URLSigningKey is the HMAC key for signed URLs, raw base64url. It is
 	// created on the laptop and never sent anywhere.
 	URLSigningKey string `json:"urlSigningKey,omitempty"`
+	// TunnelToken is the Cloudflare named-tunnel token, if one is used.
+	TunnelToken string `json:"tunnelToken,omitempty"`
 }
 
 // SigningKey decodes URLSigningKey.

@@ -20,38 +20,33 @@ lives in the separate `homecloud-web` repo. The full design is in [docs/plan.md]
 | `make check` | gofmt check, `go vet` for the host and Windows, all tests |
 | `make test` | Tests only |
 | `make build-windows` | Builds `dist/HomeCloud.exe` (no console window) |
-| `make run` | Runs the agent locally with `dev/config.json`, logs to the terminal, without access-token checks |
+| `make run` | Runs the agent locally with `dev/config.json`, logs to the terminal, without access-token checks or tunnel |
 
 For `make run`, create `dev/config.json` (git-ignored) from
 [config.example.json](config.example.json). Shares are added there by hand until the
 shared-folder manager page arrives in M8. The agent refuses to serve a share whose folder breaks
 the add-folder policy, and logs why.
 
-### Trying the file API locally
+### Running it end to end locally
 
-API calls need an access token from the web app. Downloads use the signed `downloadUrl` that
-listings return. The file API is mounted only when the agent can check tokens, or when
-`-dev-no-auth` turns token checks off (`make run` does). Without either, only `/api/v1/health`
-answers.
-
-**With real tokens** (same flow as production, until pairing lands in M4):
-
-1. In `homecloud-web`, run `pnpm setup-secrets`. Put `AGENT_SIGNING_KEY`, `SESSION_SECRET` and
-   `APP_BASE_URL=http://localhost:3000` in `.env.local`.
-2. Here, run `go run ./cmd/homecloud -config dev/config.json -import-web-public-key <AGENT_PUBLIC_KEY>`.
-   Set `"webBaseUrl": "http://localhost:3000"` in `dev/config.json`.
-3. Start the agent without `-dev-no-auth` and call it with a token from `pnpm -s dev-token`:
+1. In `homecloud-web`, fill `.env.local` (see its README) and run `pnpm dev`. Without Upstash
+   credentials it keeps state in memory.
+2. Sign in at http://localhost:3000, then create a pairing code (Settings → Pair laptop, or
+   `POST /api/devices/pair-code`).
+3. Pair and start the agent:
 
 ```sh
-TOKEN=$(cd ../homecloud-web && pnpm -s dev-token)
-curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8787/api/v1/files?path=/photos'
-curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"path":"/photos/New"}' http://127.0.0.1:8787/api/v1/folders
-curl -s "http://127.0.0.1:8787<downloadUrl from the listing>"
+go run ./cmd/homecloud -config dev/config.json -pair-url http://localhost:3000 -pair-code ABCD2345
+go run ./cmd/homecloud -config dev/config.json -console
 ```
 
-POST bodies must be `application/json`. Requests with a foreign `Origin` or an unexpected `Host`
-header are refused. CORS allows only `webBaseUrl`.
+The agent starts `cloudflared` (from `bin\cloudflared.exe` next to the exe, `-cloudflared <path>`,
+or `PATH`) and sends a heartbeat every 60 s with the tunnel URL. On quit it reports offline.
+`-dev-no-auth` turns access-token checks off and never starts the tunnel.
+
+API calls need an access token from the web app (`pnpm -s dev-token` prints one). Downloads use
+the signed `downloadUrl` from listings. POST bodies must be `application/json`. Requests with a
+foreign `Origin` or an unexpected `Host` header are refused, and CORS allows only `webBaseUrl`.
 
 ## Layout
 
@@ -64,6 +59,8 @@ header are refused. CORS allows only `webBaseUrl`.
 | `internal/files` | List, stat, mkdir, move (never overwrites), trash/restore/purge, download |
 | `internal/auth` | EdDSA access-token check, HMAC signed URLs, middleware |
 | `internal/secrets` | `secrets.dat`, encrypted with DPAPI on Windows |
+| `internal/tunnel` | Runs `cloudflared`, reads the public URL, restarts with backoff |
+| `internal/webapi` | Pairing, heartbeat and offline calls to the web app |
 | `internal/server` | HTTP routes, Host/Origin guards, error codes, auth hook |
 | `internal/logging` | Rotating JSON log in `%LOCALAPPDATA%\HomeCloud\logs` |
 
