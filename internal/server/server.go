@@ -40,6 +40,9 @@ type Options struct {
 	// routes are not mounted at all.
 	Files *files.Service
 	Auth  Authenticator
+	// Uploads serves tus uploads under /api/v1/uploads/; it is mounted
+	// behind the bearer check together with the file API.
+	Uploads http.Handler
 }
 
 func NewRouter(opts Options) http.Handler {
@@ -55,6 +58,9 @@ func NewRouter(opts Options) http.Handler {
 		r.Get("/health", health(opts))
 		if opts.Files != nil && opts.Auth != nil {
 			mountFiles(r, opts.Files, opts.Auth, opts.Logger)
+			if opts.Uploads != nil {
+				r.With(opts.Auth.Bearer).Handle("/uploads/*", opts.Uploads)
+			}
 		}
 	})
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
@@ -125,7 +131,7 @@ func corsFor(origin string) func(http.Handler) http.Handler {
 			"Tus-Resumable", "Upload-Length", "Upload-Metadata", "Upload-Offset", "Upload-Defer-Length", "Upload-Concat",
 		},
 		ExposedHeaders: []string{
-			"Location", "Tus-Resumable", "Upload-Offset", "Upload-Length",
+			"Location", "Tus-Resumable", "Upload-Offset", "Upload-Length", "Upload-Final-Path",
 			"Content-Disposition", "Content-Range", "Content-Length",
 		},
 		MaxAge: 600,
