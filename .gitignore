@@ -1,0 +1,12 @@
+# Build output
+/dist/
+/bin/*.exe
+
+# Local development config and data
+/dev/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

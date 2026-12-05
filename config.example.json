@@ -1,0 +1,13 @@
+{
+  "shares": [
+    { "id": "photos", "name": "Photos", "path": "D:\\Pictures", "readOnly": false },
+    { "id": "documents", "name": "Documents", "path": "C:\\Users\\you\\Documents", "readOnly": true }
+  ],
+  "port": 8787,
+  "webBaseUrl": "https://your-homecloud.vercel.app",
+  "tunnel": { "mode": "quick" },
+  "keepAwake": "during-transfers",
+  "minFreeSpaceGB": 5,
+  "maxUploadGB": 50,
+  "trashRetentionDays": 30
+}
