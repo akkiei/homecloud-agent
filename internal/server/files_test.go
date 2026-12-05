@@ -1,9 +1,13 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"image"
+	"image/color"
+	_ "image/jpeg"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,10 +16,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/disintegration/imaging"
+
 	"github.com/akkiei/homecloud-agent/internal/auth"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/pathguard"
 	"github.com/akkiei/homecloud-agent/internal/shares"
+	"github.com/akkiei/homecloud-agent/internal/thumbs"
 )
 
 type fileEnv struct {
@@ -380,5 +387,119 @@ func TestCORS(t *testing.T) {
 	}
 	if bad := preflight("https://evil.example"); bad.Code != http.StatusForbidden || bad.Header().Get("Access-Control-Allow-Origin") != "" {
 		t.Fatalf("foreign preflight = %d %v", bad.Code, bad.Header())
+	}
+}
+
+func newMediaEnv(t *testing.T) (*fileEnv, string) {
+	t.Helper()
+	e := newFileEnv(t, devAuth(t))
+	img := imaging.New(1200, 900, color.NRGBA{R: 10, G: 120, B: 200, A: 255})
+	if err := imaging.Save(img, filepath.Join(e.photos, "2026", "beach.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	th, err := thumbs.New(thumbs.Options{CacheDir: filepath.Join(t.TempDir(), "thumbs"), MaxBytes: 1 << 30, Logger: discard()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Rebuild the router with thumbnails enabled, sharing the same shares.
+	base := filepath.Dir(e.photos)
+	reg := shares.NewRegistry(shares.Policy{}, []shares.Share{
+		{ID: "photos", Name: "Photos", Path: mustReal(t, e.photos)},
+		{ID: "docs", Name: "Docs", Path: mustReal(t, filepath.Join(base, "Docs")), ReadOnly: true},
+	}, func([]shares.Share) error { return nil })
+	e.handler = NewRouter(Options{
+		Logger: discard(), Hosts: NewHostList(testHost), Auth: e.auth, Thumbs: th,
+		Files: files.New(reg, discard(), files.Options{TrashRetention: time.Hour}),
+	})
+	return e, filepath.Join(e.photos, "2026", "beach.jpg")
+}
+
+func mustReal(t *testing.T, p string) string {
+	t.Helper()
+	r, err := pathguard.RealPath(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestThumbnailLinksAndRoute(t *testing.T) {
+	e, _ := newMediaEnv(t)
+	rec := e.do(t, http.MethodGet, "/api/v1/files?path=/photos/2026", nil)
+	var listing files.Listing
+	if err := json.Unmarshal(rec.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	var beach files.Entry
+	for _, en := range listing.Entries {
+		if en.Name == "beach.jpg" {
+			beach = en
+		}
+	}
+	if beach.ThumbURL == "" || !strings.Contains(beach.PreviewURL, "s=2048") {
+		t.Fatalf("image links = %+v", beach)
+	}
+
+	res := e.do(t, http.MethodGet, beach.ThumbURL, nil)
+	if res.Code != http.StatusOK || res.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("thumb = %d %v", res.Code, res.Header())
+	}
+	img, _, err := image.Decode(res.Body)
+	if err != nil || img.Bounds().Dx() != 256 {
+		t.Fatalf("thumb decode = %v, %v", img, err)
+	}
+
+	if bad := e.do(t, http.MethodGet, strings.Replace(beach.ThumbURL, "s=256", "s=999", 1), nil); bad.Code != http.StatusBadRequest {
+		t.Fatalf("bad size = %d", bad.Code)
+	}
+	unsigned := e.do(t, http.MethodGet, "/api/v1/thumb?p=/photos/2026/beach.jpg&s=256", nil)
+	if unsigned.Code != http.StatusForbidden {
+		t.Fatalf("unsigned thumb = %d", unsigned.Code)
+	}
+	for _, en := range listing.Entries {
+		if en.Name == "a.txt" && en.ThumbURL != "" {
+			t.Fatal("text file got a thumbnail")
+		}
+	}
+}
+
+func TestZipDownload(t *testing.T) {
+	e, _ := newMediaEnv(t)
+	rec := e.do(t, http.MethodPost, "/api/v1/zip/sign", map[string]any{"paths": []string{"/photos/2026", "/photos/a.txt"}, "name": "Trip"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("sign = %d %s", rec.Code, rec.Body.String())
+	}
+	var signed struct{ URL string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &signed); err != nil {
+		t.Fatal(err)
+	}
+	res := e.do(t, http.MethodGet, signed.URL, nil)
+	if res.Code != http.StatusOK || !strings.Contains(res.Header().Get("Content-Disposition"), "Trip.zip") {
+		t.Fatalf("zip = %d %v", res.Code, res.Header())
+	}
+	zr, err := zip.NewReader(bytes.NewReader(res.Body.Bytes()), int64(res.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, f := range zr.File {
+		names = append(names, f.Name)
+	}
+	want := []string{"2026/", "2026/beach.jpg", "a.txt"}
+	if strings.Join(names, ",") != strings.Join(want, ",") {
+		t.Fatalf("zip entries = %v, want %v", names, want)
+	}
+
+	for name, target := range map[string]string{
+		"unsigned": "/api/v1/zip?p=whatever",
+		"unknown":  "/api/v1/zip?" + e.auth.SignURL("zip", "0000"),
+		"other op": strings.Replace(signed.URL, "/zip?", "/dl?", 1),
+	} {
+		if r := e.do(t, http.MethodGet, target, nil); r.Code == http.StatusOK && name != "other op" {
+			t.Errorf("%s: status 200", name)
+		}
+	}
+	if r := e.do(t, http.MethodPost, "/api/v1/zip/sign", map[string]any{"paths": []string{"/photos/../docs"}}); r.Code != http.StatusBadRequest {
+		t.Fatalf("traversal sign = %d", r.Code)
 	}
 }

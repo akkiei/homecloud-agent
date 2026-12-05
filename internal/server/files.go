@@ -15,6 +15,7 @@ import (
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/pathguard"
 	"github.com/akkiei/homecloud-agent/internal/shares"
+	"github.com/akkiei/homecloud-agent/internal/thumbs"
 )
 
 const (
@@ -22,8 +23,10 @@ const (
 	maxBatchItems = 1000
 )
 
-func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, logger *slog.Logger) {
+func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, th *thumbs.Service, logger *slog.Logger) {
 	h := &fileHandlers{svc: svc, auth: auth, logger: logger}
+	h.media = &mediaHandlers{files: svc, thumbs: th, auth: auth, logger: logger, fail: h.fail, jobs: map[string]zipJob{}}
+	mountMedia(r, h.media)
 
 	r.Group(func(r chi.Router) {
 		r.Use(auth.Bearer)
@@ -45,6 +48,7 @@ type fileHandlers struct {
 	svc    *files.Service
 	auth   Authenticator
 	logger *slog.Logger
+	media  *mediaHandlers
 }
 
 func (h *fileHandlers) shares(w http.ResponseWriter, _ *http.Request) {
@@ -58,7 +62,10 @@ func (h *fileHandlers) withLinks(e files.Entry) files.Entry {
 		return e
 	}
 	e.DownloadURL = "/api/v1/dl?" + h.auth.SignURL("dl", e.Path)
-	if files.InlineSafe(e.Mime) {
+	if thumb, preview, ok := h.media.thumbLinks(e); ok {
+		// Images are previewed as a scaled JPEG, which also covers HEIC.
+		e.ThumbURL, e.PreviewURL = thumb, preview
+	} else if files.InlineSafe(e.Mime) {
 		e.PreviewURL = e.DownloadURL + "&inline=1"
 	}
 	return e
