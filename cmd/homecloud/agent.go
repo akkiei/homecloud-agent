@@ -25,6 +25,7 @@ import (
 	"github.com/akkiei/homecloud-agent/internal/server"
 	"github.com/akkiei/homecloud-agent/internal/shares"
 	"github.com/akkiei/homecloud-agent/internal/tunnel"
+	"github.com/akkiei/homecloud-agent/internal/upload"
 	"github.com/akkiei/homecloud-agent/internal/webapi"
 )
 
@@ -40,11 +41,12 @@ type agent struct {
 	startedAt time.Time
 	addr      string
 
-	files  *files.Service
-	hosts  *server.HostList
-	authn  server.Authenticator
-	tunnel *tunnel.Manager     // nil when not paired, no binary, -dev-no-auth or -local-only
-	beat   *webapi.Heartbeater // nil when the agent is not advertised
+	files   *files.Service
+	uploads *upload.Manager
+	hosts   *server.HostList
+	authn   server.Authenticator
+	tunnel  *tunnel.Manager     // nil when not paired, no binary, -dev-no-auth or -local-only
+	beat    *webapi.Heartbeater // nil when the agent is not advertised
 	// localURL is advertised instead of a tunnel URL with -local-only.
 	localURL string
 }
@@ -66,6 +68,10 @@ func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, 
 	a.files = files.New(registry, logger, files.Options{
 		TrashRetention: time.Duration(cfg.TrashRetentionDays) * 24 * time.Hour,
 	})
+	a.uploads = upload.New(a.files, files.UploadLimits{
+		MaxBytes:     int64(cfg.MaxUploadGB) << 30,
+		MinFreeBytes: uint64(cfg.MinFreeSpaceGB) << 30,
+	}, logger)
 	if a.authn, err = newAuthenticator(cfg, sec, f.devNoAuth, logger); err != nil {
 		return nil, fmt.Errorf("set up authentication: %w", err)
 	}
@@ -136,6 +142,7 @@ func (a *agent) run(ctx context.Context) error {
 			AllowedOrigin: a.cfg.WebBaseURL,
 			Files:         a.files,
 			Auth:          a.authn,
+			Uploads:       a.uploads,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -154,6 +161,7 @@ func (a *agent) run(ctx context.Context) error {
 		go func() { defer wg.Done(); fn(bg) }()
 	}
 	start(func(c context.Context) { purgeTrash(c, a.files, a.logger) })
+	start(func(c context.Context) { cleanUploads(c, a.uploads, a.logger) })
 	if a.beat != nil {
 		start(a.beat.Run)
 	}
@@ -285,6 +293,21 @@ func newAuthenticator(cfg config.Config, sec secrets.Secrets, devNoAuth bool, lo
 	}
 	verifier := auth.NewTokenVerifier(pub, strings.TrimSuffix(cfg.WebBaseURL, "/"))
 	return auth.New(verifier, signer, logger), nil
+}
+
+func cleanUploads(ctx context.Context, m *upload.Manager, logger *slog.Logger) {
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		if n := m.CleanStale(upload.StaleAfter); n > 0 {
+			logger.Info("main: removed unfinished uploads", "count", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func purgeTrash(ctx context.Context, svc *files.Service, logger *slog.Logger) {

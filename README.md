@@ -61,6 +61,7 @@ foreign `Origin` or an unexpected `Host` header are refused, and CORS allows onl
 | `internal/files` | List, stat, mkdir, move (never overwrites), trash/restore/purge, download |
 | `internal/auth` | EdDSA access-token check, HMAC signed URLs, middleware |
 | `internal/secrets` | `secrets.dat`, encrypted with DPAPI on Windows |
+| `internal/upload` | tus uploads (tusd v2), one handler per share, temp files on the share's drive |
 | `internal/tunnel` | Runs `cloudflared`, reads the public URL, restarts with backoff |
 | `internal/webapi` | Pairing, heartbeat and offline calls to the web app |
 | `internal/server` | HTTP routes, Host/Origin guards, error codes, auth hook |
