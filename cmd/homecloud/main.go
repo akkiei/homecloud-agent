@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,12 +15,15 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
+	"github.com/akkiei/homecloud-agent/internal/auth"
 	"github.com/akkiei/homecloud-agent/internal/config"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/logging"
+	"github.com/akkiei/homecloud-agent/internal/secrets"
 	"github.com/akkiei/homecloud-agent/internal/server"
 	"github.com/akkiei/homecloud-agent/internal/shares"
 )
@@ -39,7 +43,8 @@ func main() {
 func run() int {
 	configPath := flag.String("config", "", "path to config.json (default: per-user config folder)")
 	console := flag.Bool("console", false, "also write logs to stderr (development)")
-	devNoAuth := flag.Bool("dev-no-auth", false, "serve the file API without authentication (localhost development only, until M2)")
+	devNoAuth := flag.Bool("dev-no-auth", false, "skip access-token checks on the file API (localhost development only)")
+	importKey := flag.String("import-web-public-key", "", "save the web app's Ed25519 public key (base64url) and exit; replaced by pairing in M4")
 	flag.Parse()
 
 	dataDir, err := config.DataDir()
@@ -76,17 +81,33 @@ func run() int {
 		return 1
 	}
 
+	secretsPath := secrets.DefaultPath(path)
+	if *importKey != "" {
+		if err := importWebPublicKey(secretsPath, *importKey); err != nil {
+			logger.Error("main: import web public key", "error", err)
+			fmt.Fprintln(os.Stderr, err)
+			return 1
+		}
+		logger.Info("main: web public key saved", "path", secretsPath)
+		fmt.Println("Web public key saved to", secretsPath)
+		return 0
+	}
+
+	sec, err := loadSecrets(secretsPath, logger)
+	if err != nil {
+		logger.Error("main: load secrets", "path", secretsPath, "error", err)
+		return 1
+	}
+
 	registry := newRegistry(cfg, path, dataDir, logger)
 	svc := files.New(registry, logger, files.Options{
 		TrashRetention: time.Duration(cfg.TrashRetentionDays) * 24 * time.Hour,
 	})
 
-	var auth server.Authenticator
-	if *devNoAuth {
-		logger.Warn("main: file API running WITHOUT authentication (-dev-no-auth); use only on localhost")
-		auth = server.InsecureNoAuth{}
-	} else {
-		logger.Info("main: file API disabled until authentication is configured (M2)")
+	authn, err := newAuthenticator(cfg, sec, *devNoAuth, logger)
+	if err != nil {
+		logger.Error("main: set up authentication", "error", err)
+		return 1
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -94,7 +115,7 @@ func run() int {
 
 	go purgeTrash(ctx, svc, logger)
 
-	if err := serve(ctx, cfg, svc, auth, logger); err != nil {
+	if err := serve(ctx, cfg, svc, authn, logger); err != nil {
 		logger.Error("main: server stopped", "error", err)
 		return 1
 	}
@@ -120,6 +141,70 @@ func newRegistry(cfg config.Config, path, dataDir string, logger *slog.Logger) *
 		logger.Error("main: share not served because its folder is not allowed", "share", id, "reason", reason)
 	}
 	return reg
+}
+
+// loadSecrets reads the secrets file and makes sure it holds a URL signing
+// key, creating the file on first run.
+func loadSecrets(path string, logger *slog.Logger) (secrets.Secrets, error) {
+	sec, err := secrets.Load(path)
+	if err != nil && !errors.Is(err, secrets.ErrNotFound) {
+		return secrets.Secrets{}, err
+	}
+	if !secrets.Encrypted {
+		logger.Warn("main: secrets are not encrypted on this OS (development only)", "path", path)
+	}
+	if sec.URLSigningKey != "" {
+		return sec, nil
+	}
+	key, err := auth.NewSigningKey()
+	if err != nil {
+		return secrets.Secrets{}, err
+	}
+	sec.URLSigningKey = base64.RawURLEncoding.EncodeToString(key)
+	if err := secrets.Save(path, sec); err != nil {
+		return secrets.Secrets{}, err
+	}
+	logger.Info("main: created URL signing key", "path", path)
+	return sec, nil
+}
+
+func importWebPublicKey(path, encoded string) error {
+	if _, err := auth.ParsePublicKey(encoded); err != nil {
+		return err
+	}
+	sec, err := secrets.Load(path)
+	if err != nil && !errors.Is(err, secrets.ErrNotFound) {
+		return err
+	}
+	sec.WebPublicKey = encoded
+	return secrets.Save(path, sec)
+}
+
+// newAuthenticator returns nil, which leaves the file API unmounted, until
+// the agent knows the web app's public key and origin.
+func newAuthenticator(cfg config.Config, sec secrets.Secrets, devNoAuth bool, logger *slog.Logger) (server.Authenticator, error) {
+	key, err := sec.SigningKey()
+	if err != nil {
+		return nil, err
+	}
+	signer, err := auth.NewURLSigner(key)
+	if err != nil {
+		return nil, err
+	}
+	if devNoAuth {
+		logger.Warn("main: access-token checks are OFF (-dev-no-auth); use only on localhost")
+		return auth.NewWithoutTokens(signer, logger), nil
+	}
+	if sec.WebPublicKey == "" || cfg.WebBaseURL == "" {
+		logger.Info("main: file API disabled until the agent is paired with the web app")
+		return nil, nil
+	}
+	pub, err := auth.ParsePublicKey(sec.WebPublicKey)
+	if err != nil {
+		return nil, err
+	}
+	verifier := auth.NewTokenVerifier(pub, strings.TrimSuffix(cfg.WebBaseURL, "/"))
+	return auth.New(verifier, signer, logger), nil
 }
 
 func purgeTrash(ctx context.Context, svc *files.Service, logger *slog.Logger) {

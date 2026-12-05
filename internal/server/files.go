@@ -23,7 +23,7 @@ const (
 )
 
 func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, logger *slog.Logger) {
-	h := &fileHandlers{svc: svc, logger: logger}
+	h := &fileHandlers{svc: svc, auth: auth, logger: logger}
 
 	r.Group(func(r chi.Router) {
 		r.Use(auth.Bearer)
@@ -42,11 +42,32 @@ func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, logger *sl
 
 type fileHandlers struct {
 	svc    *files.Service
+	auth   Authenticator
 	logger *slog.Logger
 }
 
 func (h *fileHandlers) shares(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"shares": h.svc.ListShares()})
+}
+
+// withLinks adds signed download and preview URLs to file entries. The URLs
+// are relative to the agent; the web app prefixes the tunnel URL.
+func (h *fileHandlers) withLinks(e files.Entry) files.Entry {
+	if e.Kind != files.KindFile {
+		return e
+	}
+	e.DownloadURL = "/api/v1/dl?" + h.auth.SignURL("dl", e.Path)
+	if files.InlineSafe(e.Mime) {
+		e.PreviewURL = e.DownloadURL + "&inline=1"
+	}
+	return e
+}
+
+func (h *fileHandlers) withLinksAll(entries []files.Entry) []files.Entry {
+	for i := range entries {
+		entries[i] = h.withLinks(entries[i])
+	}
+	return entries
 }
 
 func (h *fileHandlers) list(w http.ResponseWriter, r *http.Request) {
@@ -65,6 +86,7 @@ func (h *fileHandlers) list(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	listing.Entries = h.withLinksAll(listing.Entries)
 	writeJSON(w, http.StatusOK, listing)
 }
 
@@ -74,7 +96,7 @@ func (h *fileHandlers) stat(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, e)
+	writeJSON(w, http.StatusOK, h.withLinks(e))
 }
 
 type pathRequest struct {
@@ -109,7 +131,7 @@ func (h *fileHandlers) move(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, e)
+	writeJSON(w, http.StatusOK, h.withLinks(e))
 }
 
 type pathsRequest struct {
@@ -149,10 +171,10 @@ func (h *fileHandlers) restore(w http.ResponseWriter, r *http.Request) {
 	}
 	entries, err := h.svc.Restore(req.IDs)
 	if err != nil {
-		h.failPartial(w, r, err, "restored", entries)
+		h.failPartial(w, r, err, "restored", h.withLinksAll(entries))
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"restored": entries})
+	writeJSON(w, http.StatusOK, map[string]any{"restored": h.withLinksAll(entries)})
 }
 
 // emptyTrash deletes the listed items, or all trash when ids is empty.
@@ -170,7 +192,8 @@ func (h *fileHandlers) emptyTrash(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *fileHandlers) download(w http.ResponseWriter, r *http.Request) {
-	f, info, err := h.svc.Open(r.URL.Query().Get("path"))
+	// SignedURL has already checked that p was signed for "dl".
+	f, info, err := h.svc.Open(r.URL.Query().Get("p"))
 	if err != nil {
 		h.fail(w, r, err)
 		return

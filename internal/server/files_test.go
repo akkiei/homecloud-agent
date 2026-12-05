@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akkiei/homecloud-agent/internal/auth"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/pathguard"
 	"github.com/akkiei/homecloud-agent/internal/shares"
@@ -21,6 +21,26 @@ import (
 type fileEnv struct {
 	handler http.Handler
 	photos  string
+	auth    Authenticator
+}
+
+// devAuth checks signed URLs but not bearer tokens, like -dev-no-auth.
+func devAuth(t *testing.T) Authenticator {
+	t.Helper()
+	key, err := auth.NewSigningKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := auth.NewURLSigner(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return auth.NewWithoutTokens(signer, discard())
+}
+
+// dl returns a signed download URL for p.
+func (e *fileEnv) dl(p string) string {
+	return "/api/v1/dl?" + e.auth.SignURL("dl", p)
 }
 
 func newFileEnv(t *testing.T, auth Authenticator) *fileEnv {
@@ -58,6 +78,7 @@ func newFileEnv(t *testing.T, auth Authenticator) *fileEnv {
 			Auth:         auth,
 		}),
 		photos: photos,
+		auth:   auth,
 	}
 }
 
@@ -116,6 +137,8 @@ func (denyAll) Bearer(http.Handler) http.Handler {
 
 func (d denyAll) SignedURL(string) func(http.Handler) http.Handler { return d.Bearer }
 
+func (denyAll) SignURL(string, string) string { return "" }
+
 func TestEveryFileRouteGoesThroughAuth(t *testing.T) {
 	e := newFileEnv(t, denyAll{})
 	routes := []struct{ method, path string }{
@@ -138,7 +161,7 @@ func TestEveryFileRouteGoesThroughAuth(t *testing.T) {
 }
 
 func TestListAndStat(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
+	e := newFileEnv(t, devAuth(t))
 
 	rec := e.do(t, http.MethodGet, "/api/v1/files?path=/photos", nil)
 	if rec.Code != http.StatusOK {
@@ -163,7 +186,7 @@ func TestListAndStat(t *testing.T) {
 }
 
 func TestErrorCodes(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
+	e := newFileEnv(t, devAuth(t))
 	tests := []struct {
 		name, method, target string
 		body                 any
@@ -183,7 +206,7 @@ func TestErrorCodes(t *testing.T) {
 		{"missing field", http.MethodPost, "/api/v1/folders", map[string]string{}, 400, "bad_request"},
 		{"unknown field", http.MethodPost, "/api/v1/folders", map[string]string{"path": "/photos/x", "extra": "1"}, 400, "bad_request"},
 		{"empty batch", http.MethodPost, "/api/v1/files/trash", map[string][]string{"paths": {}}, 400, "bad_request"},
-		{"download folder", http.MethodGet, "/api/v1/dl?path=/photos/2026", nil, 400, "not_a_file"},
+		{"download folder", http.MethodGet, e.dl("/photos/2026"), nil, 400, "not_a_file"},
 		{"bad trash id", http.MethodPost, "/api/v1/trash/restore", map[string][]string{"ids": {"photos:../x"}}, 400, "invalid_path"},
 	}
 	for _, tt := range tests {
@@ -197,7 +220,7 @@ func TestErrorCodes(t *testing.T) {
 }
 
 func TestPostRequiresJSONContentType(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
+	e := newFileEnv(t, devAuth(t))
 	// A cross-site HTML form can only send these content types.
 	for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded", ""} {
 		req := httptest.NewRequest(http.MethodPost, "/api/v1/folders", strings.NewReader(`{"path":"/photos/x"}`))
@@ -216,7 +239,7 @@ func TestPostRequiresJSONContentType(t *testing.T) {
 }
 
 func TestTrashRestoreFlow(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
+	e := newFileEnv(t, devAuth(t))
 
 	rec := e.do(t, http.MethodPost, "/api/v1/files/trash", map[string][]string{"paths": {"/photos/a.txt"}})
 	if rec.Code != http.StatusOK {
@@ -236,7 +259,7 @@ func TestTrashRestoreFlow(t *testing.T) {
 }
 
 func TestTrashBatchIsValidatedBeforeMoving(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
+	e := newFileEnv(t, devAuth(t))
 	rec := e.do(t, http.MethodPost, "/api/v1/files/trash", map[string][]string{"paths": {"/photos/a.txt", "/photos/missing"}})
 	// Every path is checked before anything moves, so nothing is trashed.
 	if rec.Code != http.StatusNotFound {
@@ -248,8 +271,8 @@ func TestTrashBatchIsValidatedBeforeMoving(t *testing.T) {
 }
 
 func TestDownloadSupportsRange(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/dl?path=/photos/a.txt", nil)
+	e := newFileEnv(t, devAuth(t))
+	req := httptest.NewRequest(http.MethodGet, e.dl("/photos/a.txt"), nil)
 	req.Header.Set("Range", "bytes=2-5")
 	rec := httptest.NewRecorder()
 	e.handler.ServeHTTP(rec, req)
@@ -263,15 +286,15 @@ func TestDownloadSupportsRange(t *testing.T) {
 }
 
 func TestDownloadHeaders(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
+	e := newFileEnv(t, devAuth(t))
 	tests := []struct {
 		target, disposition, contentType string
 	}{
-		{"/api/v1/dl?path=/photos/a.txt", "attachment", "text/plain"},
-		{"/api/v1/dl?path=/photos/a.txt&inline=1", "inline", "text/plain"},
+		{e.dl("/photos/a.txt"), "attachment", "text/plain"},
+		{e.dl("/photos/a.txt") + "&inline=1", "inline", "text/plain"},
 		// Script-capable types are always downloaded, even with inline=1.
-		{"/api/v1/dl?path=/photos/page.html&inline=1", "attachment", "text/html"},
-		{"/api/v1/dl?path=/docs/cv.pdf&inline=1", "inline", "application/pdf"},
+		{e.dl("/photos/page.html") + "&inline=1", "attachment", "text/html"},
+		{e.dl("/docs/cv.pdf") + "&inline=1", "inline", "application/pdf"},
 	}
 	for _, tt := range tests {
 		rec := e.do(t, http.MethodGet, tt.target, nil)
@@ -286,22 +309,76 @@ func TestDownloadHeaders(t *testing.T) {
 }
 
 func TestDownloadEncodesUnicodeFilename(t *testing.T) {
-	e := newFileEnv(t, InsecureNoAuth{})
+	e := newFileEnv(t, devAuth(t))
 	mustWrite(t, filepath.Join(e.photos, "früh 写真.txt"), "x")
-	rec := e.do(t, http.MethodGet, "/api/v1/dl?path="+urlEncode("/photos/früh 写真.txt"), nil)
+	rec := e.do(t, http.MethodGet, e.dl("/photos/früh 写真.txt"), nil)
 	if got := rec.Header().Get("Content-Disposition"); !strings.Contains(got, "filename*=utf-8''") {
 		t.Fatalf("Content-Disposition = %q", got)
 	}
 }
 
-func urlEncode(s string) string {
-	var b strings.Builder
-	for _, c := range []byte(s) {
-		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("/.-_", c) >= 0 {
-			b.WriteByte(c)
-		} else {
-			fmt.Fprintf(&b, "%%%02X", c)
+func TestDownloadNeedsValidSignature(t *testing.T) {
+	e := newFileEnv(t, devAuth(t))
+	signed := e.dl("/photos/a.txt")
+	tests := map[string]string{
+		"no signature":     "/api/v1/dl?p=/photos/a.txt",
+		"other file":       strings.Replace(signed, "a.txt", "page.html", 1),
+		"old path param":   "/api/v1/dl?path=/photos/a.txt",
+		"signed elsewhere": "/api/v1/dl?" + devAuth(t).SignURL("dl", "/photos/a.txt"),
+	}
+	for name, target := range tests {
+		if rec := e.do(t, http.MethodGet, target, nil); rec.Code != http.StatusForbidden {
+			t.Errorf("%s: status = %d, want 403", name, rec.Code)
 		}
 	}
-	return b.String()
+}
+
+func TestListingLinksWork(t *testing.T) {
+	e := newFileEnv(t, devAuth(t))
+	rec := e.do(t, http.MethodGet, "/api/v1/files?path=/photos", nil)
+	var listing files.Listing
+	if err := json.Unmarshal(rec.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	links := map[string]files.Entry{}
+	for _, entry := range listing.Entries {
+		links[entry.Name] = entry
+	}
+	if links["2026"].DownloadURL != "" {
+		t.Fatal("folder has a download URL")
+	}
+	if links["page.html"].PreviewURL != "" {
+		t.Fatal("HTML file offered an inline preview")
+	}
+	txt := links["a.txt"]
+	if txt.DownloadURL == "" || txt.PreviewURL == "" {
+		t.Fatalf("a.txt links = %+v", txt)
+	}
+	if rec := e.do(t, http.MethodGet, txt.DownloadURL, nil); rec.Code != http.StatusOK || rec.Body.String() != "0123456789" {
+		t.Fatalf("download via listing link = %d %q", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCORS(t *testing.T) {
+	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{testHost}, AllowedOrigin: "https://home.vercel.app"})
+	preflight := func(origin string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodOptions, "/api/v1/files", nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		req.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	ok := preflight("https://home.vercel.app")
+	if ok.Code/100 != 2 || ok.Header().Get("Access-Control-Allow-Origin") != "https://home.vercel.app" {
+		t.Fatalf("allowed preflight = %d %v", ok.Code, ok.Header())
+	}
+	if got := ok.Header().Get("Access-Control-Allow-Headers"); !strings.Contains(strings.ToLower(got), "authorization") {
+		t.Fatalf("Allow-Headers = %q", got)
+	}
+	if bad := preflight("https://evil.example"); bad.Code != http.StatusForbidden || bad.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("foreign preflight = %d %v", bad.Code, bad.Header())
+	}
 }

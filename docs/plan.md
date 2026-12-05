@@ -153,16 +153,15 @@ The agent is one Go binary built with `-ldflags "-H=windowsgui -s -w"`, so no co
   "keepAwake": "during-transfers",
   "minFreeSpaceGB": 5,
   "maxUploadGB": 50,
-  "trashRetentionDays": 30,
-  "secrets": "<DPAPI-encrypted blob: agentKey, webPublicKey, urlSigningKey, tunnelToken>"
+  "trashRetentionDays": 30
 }
 ```
 
 - `id` is a short slug fixed when the share is created. It appears in API paths, so renaming the display `name` does not break links or cached thumbnails.
 - `path` is stored as the resolved real path (junctions followed, on-disk letter case).
 - `readOnly` blocks upload, create folder, rename, move and delete in that share.
-- Windows DPAPI (`CryptProtectData`, current-user scope) encrypts the secrets, so copying the file to another machine or user account makes them useless.
-- `tunnel.mode` can be `quick` (free, URL changes) or `named` (needs a domain on Cloudflare; its token lives in the secrets blob).
+- Secrets (`agentKey`, `webPublicKey`, `urlSigningKey`, later `tunnelToken`) live in a separate `secrets.dat` next to `config.json`. Windows DPAPI (`CryptProtectData`, current-user scope) encrypts it, so copying the file to another machine or user account makes it useless.
+- `tunnel.mode` can be `quick` (free, URL changes) or `named` (needs a domain on Cloudflare; its token lives in `secrets.dat`).
 - The config is written atomically (temp file, then rename), so a crash never leaves it half-written.
 
 ### Shared folders
@@ -287,6 +286,7 @@ The backend is a handful of Next.js route handlers on the Node runtime. Each doe
 | `OWNER_USERNAME` | Your login name |
 | `OWNER_PASSWORD_HASH` | bcrypt hash (cost 12), produced by `pnpm hash-password` |
 | `OWNER_TOTP_SECRET` | Optional base32 secret; when it is set, login asks for a 6-digit code |
+| `APP_BASE_URL` | Public origin of the site, for example `https://homecloud-akash.vercel.app`; the `iss` claim of agent tokens |
 | `SESSION_SECRET` | 32+ random bytes for signing the session cookie |
 | `AGENT_SIGNING_KEY` | Ed25519 private key (JWK) for access tokens |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | Set automatically by the Vercel ↔ Upstash integration |
@@ -446,7 +446,7 @@ V1 is about 19–24 focused days. That's a rough estimate, roughly 5–7 weeks o
 
 - [x] **M0 · Scaffold (0.5 d):** two repos, Next.js app, Go module, CI that tests on Linux and Windows and builds the exe
 - [x] **M1 · Agent core (4–4.5 d):** config, shares registry and add-folder policy, path guard + tests, file API (shares, list, stat, mkdir, move, trash, download with Range, read-only enforcement) on localhost. *Until M2 the file API is mounted only with `-dev-no-auth`, and `/dl` takes `?path=` instead of a signed `p/exp/sig`.*
-- [ ] **M2 · Auth link (2 d):** Ed25519 keys, `/api/agent/token`, JWT verify and signed URLs on the agent, CORS
+- [x] **M2 · Auth link (2 d):** Ed25519 keys, `/api/agent/token`, JWT verify and signed URLs on the agent, CORS. *Until pairing (M4), the agent takes the public key with `-import-web-public-key`, and `pnpm dev-token` mints tokens for testing.*
 - [ ] **M3 · Tunnel + status (2 d):** cloudflared manager, heartbeat/offline, Redis keys, `/api/status`, status pill. *Done when the phone shows Online/Offline correctly.*
 - [ ] **M4 · Login + pairing (1.5 d):** login with rate limit, optional TOTP, pair-code flow
 - [ ] **M5 · File browser UI (3–4 d):** shares home, grid/list, breadcrumbs, selection, move/rename/delete, trash, read-only UI, mobile layout, PWA
@@ -489,4 +489,5 @@ V1 is about 19–24 focused days. That's a rough estimate, roughly 5–7 weeks o
 - Path guard uses `GetFinalPathNameByHandle` on Windows, because `filepath.EvalSymlinks` stopped following junctions in Go 1.23. The `\\?\` prefix is left to Go's `os` package.
 - Next.js 16 instead of 15; `middleware.ts` becomes `proxy.ts`. Node 22 for the web app.
 - Added a Trash page and an `audit` package to the structure, and `logout-all` to the route folders.
+- M2: agent secrets moved from a blob inside `config.json` to a separate DPAPI-encrypted `secrets.dat`, so saving shares never rewrites secrets. Added `APP_BASE_URL` for the token issuer. `/api/agent/token` requires a session cookie; until login exists (M4) no one can obtain a token from the site. `-dev-no-auth` now skips only the token check; signed URLs are always verified.
 - M1: stored shares that break the add-folder policy (for example after a hand edit of `config.json`) are kept in the config but never served. Every request passes a `Host` allow-list (blocks DNS rebinding) and an `Origin` check; POST bodies must be JSON. A trash batch is validated in full before anything moves.
