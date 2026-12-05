@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/config"
 	"github.com/akkiei/homecloud-agent/internal/desktop"
 	"github.com/akkiei/homecloud-agent/internal/logging"
@@ -136,9 +137,20 @@ func run() int {
 		return 0
 	}
 
+	auditLog, err := audit.Open(filepath.Join(dataDir, "logs"))
+	if err != nil {
+		logger.Error("main: open audit log", "error", err)
+		return 1
+	}
+	defer func() {
+		if err := auditLog.Close(); err != nil {
+			logger.Warn("main: close audit log", "error", err)
+		}
+	}()
+
 	appCtx, quit := context.WithCancel(ctx)
 	defer quit()
-	a := newApp(store, secretsPath, dataDir, f, logger, quit)
+	a := newApp(store, secretsPath, dataDir, f, logger, auditLog, quit)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

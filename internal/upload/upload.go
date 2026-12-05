@@ -19,6 +19,7 @@ import (
 	"github.com/tus/tusd/v2/pkg/memorylocker"
 	xslog "golang.org/x/exp/slog"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/pathguard"
 	"github.com/akkiei/homecloud-agent/internal/shares"
@@ -38,13 +39,14 @@ type Manager struct {
 	files  *files.Service
 	limits files.UploadLimits
 	logger *slog.Logger
+	audit  *audit.Log
 
 	mu       sync.Mutex
 	handlers map[string]http.Handler
 }
 
-func New(svc *files.Service, limits files.UploadLimits, logger *slog.Logger) *Manager {
-	return &Manager{files: svc, limits: limits, logger: logger, handlers: map[string]http.Handler{}}
+func New(svc *files.Service, limits files.UploadLimits, logger *slog.Logger, auditLog *audit.Log) *Manager {
+	return &Manager{files: svc, limits: limits, logger: logger, audit: auditLog, handlers: map[string]http.Handler{}}
 }
 
 func (m *Manager) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +145,8 @@ func (m *Manager) beforeFinish(shareID string) func(handler.HookEvent) (handler.
 			}
 		}
 		m.logger.Info("upload: complete", "path", entry.Path, "size", entry.Size)
+		// tusd's hook context keeps the request's values, including the actor.
+		m.audit.Record(ev.Context, "upload", "path", entry.Path, "size", entry.Size)
 		return handler.HTTPResponse{Header: handler.HTTPHeader{FinalPathHeader: entry.Path}}, nil
 	}
 }

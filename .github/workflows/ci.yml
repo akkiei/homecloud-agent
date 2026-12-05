@@ -41,6 +41,11 @@ jobs:
           go build -trimpath \
             -ldflags "-H=windowsgui -s -w -X main.version=${GITHUB_SHA::7}" \
             -o dist/HomeCloud.exe ./cmd/homecloud
+      - name: Vulnerability scan (govulncheck, binary mode)
+        shell: bash
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.10.0
+          "$(go env GOPATH)/bin/govulncheck" -mode=binary dist/HomeCloud.exe
       - uses: actions/upload-artifact@v5
         with:
           name: HomeCloud-exe

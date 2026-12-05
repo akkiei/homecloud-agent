@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/pathguard"
 	"github.com/akkiei/homecloud-agent/internal/shares"
@@ -45,7 +46,7 @@ func newEnv(t *testing.T, limits files.UploadLimits) *env {
 		{ID: "photos", Name: "Photos", Path: real(photos)},
 		{ID: "docs", Name: "Docs", Path: real(docs), ReadOnly: true},
 	}, func([]shares.Share) error { return nil })
-	m := New(files.New(reg, logger, files.Options{}), limits, logger)
+	m := New(files.New(reg, logger, files.Options{}), limits, logger, audit.Discard())
 	srv := httptest.NewServer(m)
 	t.Cleanup(srv.Close)
 	return &env{srv: srv, photos: real(photos), m: m}

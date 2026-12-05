@@ -12,6 +12,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/cors"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/thumbs"
 )
@@ -52,6 +53,8 @@ type Options struct {
 	// Transfers wraps downloads, zips and uploads, for keep-awake and the
 	// tray's transfer count. Nil leaves them unwrapped.
 	Transfers func(http.Handler) http.Handler
+	// Audit records changes; nil records nothing.
+	Audit *audit.Log
 }
 
 func NewRouter(opts Options) http.Handler {
@@ -70,7 +73,7 @@ func NewRouter(opts Options) http.Handler {
 		}
 		r.Get("/health", health(opts))
 		if opts.Files != nil && opts.Auth != nil {
-			mountFiles(r, opts.Files, opts.Auth, opts.Thumbs, transfers, opts.Logger)
+			mountFiles(r, opts.Files, opts.Auth, opts.Thumbs, transfers, opts.Audit, opts.Logger)
 			if opts.Uploads != nil {
 				r.With(opts.Auth.Bearer, transfers).Handle("/uploads/*", opts.Uploads)
 			}

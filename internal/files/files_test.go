@@ -3,6 +3,7 @@ package files
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -533,4 +534,44 @@ func TestSearchCapsResults(t *testing.T) {
 	if err != nil || len(got.Entries) != MaxSearchResults || !got.Truncated {
 		t.Fatalf("got %d entries, truncated %v, err %v", len(got.Entries), got.Truncated, err)
 	}
+}
+
+// TestLargeFolder covers the test plan's 5,000-photo folder: listing stays
+// fast and pages cleanly at the 2,000-entry cap.
+func TestLargeFolder(t *testing.T) {
+	if testing.Short() {
+		t.Skip("large folder")
+	}
+	e := newEnv(t)
+	dir := filepath.Join(e.photos, "camera")
+	mkdirAll(t, dir)
+	for i := range 5000 {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("IMG_%05d.jpg", i)), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	start := time.Now()
+	var total, pages int
+	cursor := ""
+	for {
+		l, err := e.svc.List("/photos/camera", cursor, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		total += len(l.Entries)
+		pages++
+		if l.NextCursor == "" {
+			break
+		}
+		cursor = l.NextCursor
+	}
+	elapsed := time.Since(start)
+	if total != 5000 || pages != 3 {
+		t.Fatalf("listed %d entries in %d pages", total, pages)
+	}
+	// Generous bound for slow CI disks; locally this takes well under a second.
+	if elapsed > 10*time.Second {
+		t.Fatalf("listing 5,000 entries took %v", elapsed)
+	}
+	t.Logf("listed 5,000 entries in %v", elapsed)
 }

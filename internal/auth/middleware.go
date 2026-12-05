@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+
+	"github.com/akkiei/homecloud-agent/internal/audit"
 )
 
 type ctxKey struct{}
@@ -37,7 +39,10 @@ func NewWithoutTokens(urls *URLSigner, logger *slog.Logger) *Authenticator {
 // Bearer requires a valid "Authorization: Bearer <token>" header.
 func (a *Authenticator) Bearer(next http.Handler) http.Handler {
 	if a.tokens == nil {
-		return next
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			actor := audit.Actor{TokenID: "dev-no-auth", IP: audit.ClientIP(r)}
+			next.ServeHTTP(w, r.WithContext(audit.WithActor(r.Context(), actor)))
+		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -51,7 +56,9 @@ func (a *Authenticator) Bearer(next http.Handler) http.Handler {
 			unauthorized(w)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, claims)))
+		ctx := context.WithValue(r.Context(), ctxKey{}, claims)
+		ctx = audit.WithActor(ctx, audit.Actor{TokenID: claims.ID, IP: audit.ClientIP(r)})
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

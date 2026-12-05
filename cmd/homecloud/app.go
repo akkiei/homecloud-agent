@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/config"
 	"github.com/akkiei/homecloud-agent/internal/desktop"
 	"github.com/akkiei/homecloud-agent/internal/power"
@@ -41,6 +42,7 @@ type app struct {
 
 	setup   *setup.Handler
 	tracker *power.Tracker
+	audit   *audit.Log
 	quit    context.CancelFunc
 	restart chan struct{}
 	ready   chan struct{} // closed once the first agent is serving
@@ -56,7 +58,7 @@ type app struct {
 	healthy   *bool
 }
 
-func newApp(store *config.Store, secretsPath, dataDir string, f flags, logger *slog.Logger, quit context.CancelFunc) *app {
+func newApp(store *config.Store, secretsPath, dataDir string, f flags, logger *slog.Logger, auditLog *audit.Log, quit context.CancelFunc) *app {
 	cfg := store.Get()
 	a := &app{
 		store:       store,
@@ -66,6 +68,7 @@ func newApp(store *config.Store, secretsPath, dataDir string, f flags, logger *s
 		logger:      logger,
 		port:        strconv.Itoa(cfg.Port),
 		tracker:     power.NewTracker(power.Mode(cfg.KeepAwake)),
+		audit:       auditLog,
 		quit:        quit,
 		restart:     make(chan struct{}, 1),
 		ready:       make(chan struct{}),
@@ -100,6 +103,7 @@ func (a *app) loop(ctx context.Context) {
 			logger:      a.logger,
 			setup:       a.setup,
 			transfers:   a.tracker.Middleware,
+			audit:       a.audit,
 			paused:      a.paused.Load() || a.asleep.Load(),
 		})
 		if err != nil {
@@ -248,7 +252,16 @@ func (a *app) AddShare(name, path string, readOnly bool) (shares.Share, error) {
 			return shares.Share{}, fmt.Errorf("create default folder: %w", err)
 		}
 	}
-	return reg.Add(name, path, readOnly)
+	sh, err := reg.Add(name, path, readOnly)
+	if err == nil {
+		a.audit.Record(localActor(), "share_add", "id", sh.ID, "path", sh.Path, "readOnly", sh.ReadOnly)
+	}
+	return sh, err
+}
+
+// localActor marks changes made on the laptop itself, from the setup page.
+func localActor() context.Context {
+	return audit.WithActor(context.Background(), audit.Actor{TokenID: "setup-page", IP: "127.0.0.1"})
 }
 
 func (a *app) UpdateShare(id, name string, readOnly bool) (shares.Share, error) {
@@ -256,7 +269,11 @@ func (a *app) UpdateShare(id, name string, readOnly bool) (shares.Share, error) 
 	if err != nil {
 		return shares.Share{}, err
 	}
-	return reg.Update(id, name, readOnly)
+	sh, err := reg.Update(id, name, readOnly)
+	if err == nil {
+		a.audit.Record(localActor(), "share_update", "id", id, "name", sh.Name, "readOnly", sh.ReadOnly)
+	}
+	return sh, err
 }
 
 func (a *app) RemoveShare(id string) error {
@@ -264,7 +281,11 @@ func (a *app) RemoveShare(id string) error {
 	if err != nil {
 		return err
 	}
-	return reg.Remove(id)
+	if err := reg.Remove(id); err != nil {
+		return err
+	}
+	a.audit.Record(localActor(), "share_remove", "id", id)
+	return nil
 }
 
 func (a *app) Pair(ctx context.Context, siteURL, code string) error {
@@ -278,6 +299,7 @@ func (a *app) Pair(ctx context.Context, siteURL, code string) error {
 		return err
 	}
 	a.logger.Info("main: paired from the setup page", "site", siteURL)
+	a.audit.Record(localActor(), "paired", "site", siteURL)
 	a.requestRestart()
 	return nil
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/akkiei/homecloud-agent/internal/audit"
 	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/pathguard"
 	"github.com/akkiei/homecloud-agent/internal/shares"
@@ -23,8 +24,8 @@ const (
 	maxBatchItems = 1000
 )
 
-func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, th *thumbs.Service, transfers func(http.Handler) http.Handler, logger *slog.Logger) {
-	h := &fileHandlers{svc: svc, auth: auth, logger: logger}
+func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, th *thumbs.Service, transfers func(http.Handler) http.Handler, auditLog *audit.Log, logger *slog.Logger) {
+	h := &fileHandlers{svc: svc, auth: auth, logger: logger, audit: auditLog}
 	h.media = &mediaHandlers{files: svc, thumbs: th, auth: auth, logger: logger, fail: h.fail, jobs: map[string]zipJob{}, transfers: transfers}
 	mountMedia(r, h.media)
 
@@ -49,6 +50,7 @@ type fileHandlers struct {
 	auth   Authenticator
 	logger *slog.Logger
 	media  *mediaHandlers
+	audit  *audit.Log
 }
 
 func (h *fileHandlers) shares(w http.ResponseWriter, _ *http.Request) {
@@ -132,6 +134,7 @@ func (h *fileHandlers) mkdir(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	h.audit.Record(r.Context(), "mkdir", "path", e.Path)
 	writeJSON(w, http.StatusCreated, e)
 }
 
@@ -150,6 +153,7 @@ func (h *fileHandlers) move(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, err)
 		return
 	}
+	h.audit.Record(r.Context(), "move", "from", req.From, "to", e.Path)
 	writeJSON(w, http.StatusOK, h.withLinks(e))
 }
 
@@ -163,6 +167,9 @@ func (h *fileHandlers) trash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items, err := h.svc.Trash(req.Paths)
+	for _, it := range items {
+		h.audit.Record(r.Context(), "trash", "path", it.OriginalPath, "id", it.ID)
+	}
 	if err != nil {
 		h.failPartial(w, r, err, "trashed", items)
 		return
@@ -189,6 +196,9 @@ func (h *fileHandlers) restore(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	entries, err := h.svc.Restore(req.IDs)
+	for _, e := range entries {
+		h.audit.Record(r.Context(), "restore", "path", e.Path)
+	}
 	if err != nil {
 		h.failPartial(w, r, err, "restored", h.withLinksAll(entries))
 		return
@@ -203,6 +213,9 @@ func (h *fileHandlers) emptyTrash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n, err := h.svc.EmptyTrash(req.IDs)
+	if n > 0 {
+		h.audit.Record(r.Context(), "delete_forever", "count", n, "ids", req.IDs)
+	}
 	if err != nil {
 		h.failPartial(w, r, err, "deleted", n)
 		return
