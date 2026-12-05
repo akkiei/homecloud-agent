@@ -18,14 +18,19 @@ import (
 	"time"
 
 	"github.com/akkiei/homecloud-agent/internal/config"
+	"github.com/akkiei/homecloud-agent/internal/files"
 	"github.com/akkiei/homecloud-agent/internal/logging"
 	"github.com/akkiei/homecloud-agent/internal/server"
+	"github.com/akkiei/homecloud-agent/internal/shares"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
 var version = "dev"
 
-const shutdownGrace = 5 * time.Second
+const (
+	shutdownGrace      = 5 * time.Second
+	trashPurgeInterval = 6 * time.Hour
+)
 
 func main() {
 	os.Exit(run())
@@ -34,6 +39,7 @@ func main() {
 func run() int {
 	configPath := flag.String("config", "", "path to config.json (default: per-user config folder)")
 	console := flag.Bool("console", false, "also write logs to stderr (development)")
+	devNoAuth := flag.Bool("dev-no-auth", false, "serve the file API without authentication (localhost development only, until M2)")
 	flag.Parse()
 
 	dataDir, err := config.DataDir()
@@ -70,17 +76,68 @@ func run() int {
 		return 1
 	}
 
+	registry := newRegistry(cfg, path, dataDir, logger)
+	svc := files.New(registry, logger, files.Options{
+		TrashRetention: time.Duration(cfg.TrashRetentionDays) * 24 * time.Hour,
+	})
+
+	var auth server.Authenticator
+	if *devNoAuth {
+		logger.Warn("main: file API running WITHOUT authentication (-dev-no-auth); use only on localhost")
+		auth = server.InsecureNoAuth{}
+	} else {
+		logger.Info("main: file API disabled until authentication is configured (M2)")
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := serve(ctx, cfg, logger); err != nil {
+	go purgeTrash(ctx, svc, logger)
+
+	if err := serve(ctx, cfg, svc, auth, logger); err != nil {
 		logger.Error("main: server stopped", "error", err)
 		return 1
 	}
 	return 0
 }
 
-func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
+// newRegistry builds the live share list. Share changes are saved back to
+// the config file.
+func newRegistry(cfg config.Config, path, dataDir string, logger *slog.Logger) *shares.Registry {
+	blocked := []string{filepath.Dir(path), dataDir}
+	if exe, err := os.Executable(); err == nil {
+		blocked = append(blocked, filepath.Dir(exe))
+	} else {
+		logger.Warn("main: locate executable", "error", err)
+	}
+	persist := func(list []shares.Share) error {
+		next := cfg
+		next.Shares = list
+		return config.Save(path, next)
+	}
+	reg := shares.NewRegistry(shares.DefaultPolicy(blocked...), cfg.Shares, persist)
+	for id, reason := range reg.Rejected() {
+		logger.Error("main: share not served because its folder is not allowed", "share", id, "reason", reason)
+	}
+	return reg
+}
+
+func purgeTrash(ctx context.Context, svc *files.Service, logger *slog.Logger) {
+	ticker := time.NewTicker(trashPurgeInterval)
+	defer ticker.Stop()
+	for {
+		if n := svc.PurgeExpired(); n > 0 {
+			logger.Info("main: purged expired trash", "items", n)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func serve(ctx context.Context, cfg config.Config, svc *files.Service, auth server.Authenticator, logger *slog.Logger) error {
 	// Loopback only: the tunnel is the single way in from outside, and other
 	// devices on the LAN cannot reach the agent.
 	addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(cfg.Port))
@@ -91,9 +148,13 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 
 	srv := &http.Server{
 		Handler: server.NewRouter(server.Options{
-			Version:   version,
-			StartedAt: time.Now(),
-			Logger:    logger,
+			Version:       version,
+			StartedAt:     time.Now(),
+			Logger:        logger,
+			AllowedHosts:  []string{addr, net.JoinHostPort("localhost", strconv.Itoa(cfg.Port))},
+			AllowedOrigin: cfg.WebBaseURL,
+			Files:         svc,
+			Auth:          auth,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,

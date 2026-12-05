@@ -23,6 +23,7 @@ build-windows:
 	GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -trimpath \
 		-ldflags "-H=windowsgui $(LDFLAGS)" -o dist/HomeCloud.exe ./cmd/homecloud
 
-# Runs the agent locally with dev/config.json (git-ignored).
+# Runs the agent locally with dev/config.json (git-ignored). -dev-no-auth
+# mounts the file API without authentication until M2.
 run:
-	go run ./cmd/homecloud -config dev/config.json -console
+	go run ./cmd/homecloud -config dev/config.json -console -dev-no-auth

@@ -1,7 +1,9 @@
 package shares
 
 import (
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -17,23 +19,53 @@ type Registry struct {
 	policy  Policy
 	list    []Share
 	persist func([]Share) error
+	// rejected holds stored shares that break the policy, for example after
+	// a hand edit of config.json. They stay in the config so the user can see
+	// and remove them, but they are never served.
+	rejected map[string]error
 }
 
 func NewRegistry(policy Policy, initial []Share, persist func([]Share) error) *Registry {
-	return &Registry{policy: policy, list: slices.Clone(initial), persist: persist}
+	r := &Registry{policy: policy, list: slices.Clone(initial), persist: persist, rejected: map[string]error{}}
+	for _, s := range r.list {
+		_, err := checkFolder(policy, s.Path, r.list, s.ID)
+		if isPolicyViolation(err) {
+			r.rejected[s.ID] = err
+		}
+	}
+	return r
 }
 
+// isPolicyViolation separates unsafe folders from ones that are only missing
+// right now, such as a share on an unplugged drive.
+func isPolicyViolation(err error) bool {
+	for _, target := range []error{ErrInvalidPath, ErrDriveRoot, ErrBlocked, ErrNetworkPath, ErrOverlap} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// List returns the shares that may be served.
 func (r *Registry) List() []Share {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return slices.Clone(r.list)
+	return slices.DeleteFunc(slices.Clone(r.list), func(s Share) bool { return r.rejected[s.ID] != nil })
+}
+
+// Rejected returns stored shares that are not served, with the reason.
+func (r *Registry) Rejected() map[string]error {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return maps.Clone(r.rejected)
 }
 
 func (r *Registry) Get(id string) (Share, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	i := r.indexOf(id)
-	if i < 0 {
+	if i < 0 || r.rejected[id] != nil {
 		return Share{}, false
 	}
 	return r.list[i], true
@@ -90,7 +122,11 @@ func (r *Registry) Remove(id string) error {
 	if i < 0 {
 		return ErrNotFound
 	}
-	return r.commit(slices.Delete(slices.Clone(r.list), i, i+1))
+	if err := r.commit(slices.Delete(slices.Clone(r.list), i, i+1)); err != nil {
+		return err
+	}
+	delete(r.rejected, id)
+	return nil
 }
 
 // Resolve maps a client path of the form /<share id>/<path> to its share and

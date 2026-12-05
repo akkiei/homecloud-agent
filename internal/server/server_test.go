@@ -14,7 +14,7 @@ import (
 
 func TestHealth(t *testing.T) {
 	started := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	h := NewRouter(Options{Version: "1.2.3", StartedAt: started, Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	h := NewRouter(Options{Version: "1.2.3", StartedAt: started, Logger: discard(), AllowedHosts: []string{testHost}})
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
@@ -32,7 +32,7 @@ func TestHealth(t *testing.T) {
 }
 
 func TestUnknownRouteReturnsJSON404(t *testing.T) {
-	h := NewRouter(Options{Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{testHost}})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/setup", nil))
 
@@ -59,5 +59,62 @@ func TestRecovererHidesPanicDetails(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "secret internal detail") {
 		t.Fatalf("panic not logged: %s", logs.String())
+	}
+}
+
+// testHost is the Host header httptest.NewRequest sets.
+const testHost = "example.com"
+
+func discard() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestHostGuard(t *testing.T) {
+	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{"127.0.0.1:8787"}})
+	tests := []struct {
+		host string
+		want int
+	}{
+		{"127.0.0.1:8787", http.StatusOK},
+		{"attacker.example:8787", http.StatusForbidden},
+		{"127.0.0.1", http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		req.Host = tt.host
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tt.want {
+			t.Errorf("Host %q: status = %d, want %d", tt.host, rec.Code, tt.want)
+		}
+	}
+
+	none := NewRouter(Options{Logger: discard()})
+	rec := httptest.NewRecorder()
+	none.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/health", nil))
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("empty allow list: status = %d, want 403", rec.Code)
+	}
+}
+
+func TestOriginGuard(t *testing.T) {
+	h := NewRouter(Options{Logger: discard(), AllowedHosts: []string{testHost}, AllowedOrigin: "https://home.vercel.app/"})
+	tests := []struct {
+		origin string
+		want   int
+	}{
+		{"", http.StatusOK},
+		{"https://home.vercel.app", http.StatusOK},
+		{"https://evil.example", http.StatusForbidden},
+		{"null", http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/health", nil)
+		if tt.origin != "" {
+			req.Header.Set("Origin", tt.origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != tt.want {
+			t.Errorf("Origin %q: status = %d, want %d", tt.origin, rec.Code, tt.want)
+		}
 	}
 }
