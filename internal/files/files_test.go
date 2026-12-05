@@ -1,12 +1,14 @@
 package files
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -485,5 +487,50 @@ func TestMimeAndInline(t *testing.T) {
 		if got := InlineSafe(MimeType(tt.name)); got != tt.inline {
 			t.Errorf("InlineSafe(%q) = %v, want %v", tt.name, got, tt.inline)
 		}
+	}
+}
+
+func TestSearch(t *testing.T) {
+	e := newEnv(t)
+	writeFile(t, filepath.Join(e.photos, "2026", "Goa", "Beach-Sunset.jpg"), "x")
+	writeFile(t, filepath.Join(e.photos, "beach.txt"), "x")
+	writeFile(t, filepath.Join(e.photos, ".homecloud", "trash", "beach-old.jpg"), "x")
+	writeFile(t, filepath.Join(e.docs, "beach-plan.pdf"), "x")
+
+	got, err := e.svc.Search(context.Background(), "/photos", "BEACH")
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{}
+	for _, en := range got.Entries {
+		paths = append(paths, en.Path)
+	}
+	if !equal(paths, []string{"/photos/2026/Goa/Beach-Sunset.jpg", "/photos/beach.txt"}) || got.Truncated {
+		t.Fatalf("search in share = %v (truncated %v)", paths, got.Truncated)
+	}
+
+	all, err := e.svc.Search(context.Background(), "/", "beach")
+	if err != nil || len(all.Entries) != 3 {
+		t.Fatalf("search all shares = %+v, %v", all.Entries, err)
+	}
+
+	for _, q := range []string{"", "   ", strings.Repeat("a", 201)} {
+		if _, err := e.svc.Search(context.Background(), "/photos", q); !errors.Is(err, ErrBadQuery) {
+			t.Errorf("Search(%q) error = %v", q, err)
+		}
+	}
+	if _, err := e.svc.Search(context.Background(), "/photos/.homecloud", "x"); !errors.Is(err, ErrReserved) {
+		t.Fatalf("search inside internal folder error = %v", err)
+	}
+}
+
+func TestSearchCapsResults(t *testing.T) {
+	e := newEnv(t)
+	for i := range MaxSearchResults + 5 {
+		writeFile(t, filepath.Join(e.photos, "many", "img"+strconv.Itoa(i)+".jpg"), "")
+	}
+	got, err := e.svc.Search(context.Background(), "/photos", "img")
+	if err != nil || len(got.Entries) != MaxSearchResults || !got.Truncated {
+		t.Fatalf("got %d entries, truncated %v, err %v", len(got.Entries), got.Truncated, err)
 	}
 }

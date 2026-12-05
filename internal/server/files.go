@@ -30,6 +30,7 @@ func mountFiles(r chi.Router, svc *files.Service, auth Authenticator, logger *sl
 		r.Get("/shares", h.shares)
 		r.Get("/files", h.list)
 		r.Get("/files/stat", h.stat)
+		r.Get("/search", h.search)
 		r.Post("/folders", h.mkdir)
 		r.Post("/files/move", h.move)
 		r.Post("/files/trash", h.trash)
@@ -97,6 +98,17 @@ func (h *fileHandlers) stat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, h.withLinks(e))
+}
+
+func (h *fileHandlers) search(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	res, err := h.svc.Search(r.Context(), q.Get("path"), q.Get("q"))
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	res.Entries = h.withLinksAll(res.Entries)
+	writeJSON(w, http.StatusOK, res)
 }
 
 type pathRequest struct {
@@ -275,7 +287,7 @@ type apiError struct {
 func classify(err error) apiError {
 	switch {
 	case errors.Is(err, pathguard.ErrInvalidPath), errors.Is(err, files.ErrBadCursor),
-		errors.Is(err, files.ErrBadTrashID):
+		errors.Is(err, files.ErrBadTrashID), errors.Is(err, files.ErrBadQuery):
 		return apiError{http.StatusBadRequest, "invalid_path"}
 	case errors.Is(err, files.ErrReserved):
 		return apiError{http.StatusBadRequest, "reserved_name"}

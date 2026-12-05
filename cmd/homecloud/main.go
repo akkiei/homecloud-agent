@@ -25,6 +25,7 @@ type flags struct {
 	configPath  string
 	console     bool
 	devNoAuth   bool
+	localOnly   bool
 	cloudflared string
 	pairURL     string
 	pairCode    string
@@ -35,6 +36,7 @@ func parseFlags() flags {
 	flag.StringVar(&f.configPath, "config", "", "path to config.json (default: per-user config folder)")
 	flag.BoolVar(&f.console, "console", false, "also write logs to stderr (development)")
 	flag.BoolVar(&f.devNoAuth, "dev-no-auth", false, "skip access-token checks; the tunnel is not started (localhost development only)")
+	flag.BoolVar(&f.localOnly, "local-only", false, "skip cloudflared and report http://127.0.0.1:<port> to the site (local development with a local site)")
 	flag.StringVar(&f.cloudflared, "cloudflared", "", "path to cloudflared (default: bin\\cloudflared.exe next to the agent, then PATH)")
 	flag.StringVar(&f.pairURL, "pair-url", "", "pair with this HomeCloud site (use with -pair-code) and exit")
 	flag.StringVar(&f.pairCode, "pair-code", "", "8-character code from Settings → Pair laptop on the site")
