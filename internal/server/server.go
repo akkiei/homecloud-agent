@@ -5,28 +5,94 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/akkiei/homecloud-agent/internal/files"
 )
+
+// Authenticator protects the file routes. Bearer guards API calls; SignedURL
+// guards links that browsers fetch without headers (downloads, thumbnails).
+type Authenticator interface {
+	Bearer(next http.Handler) http.Handler
+	SignedURL(op string) func(next http.Handler) http.Handler
+}
 
 type Options struct {
 	Version   string
 	StartedAt time.Time
 	Logger    *slog.Logger
+
+	// AllowedHosts lists the Host header values the agent answers, such as
+	// "127.0.0.1:8787" and later the tunnel host. An empty list refuses
+	// every request.
+	AllowedHosts []string
+	// AllowedOrigin is the web app origin (webBaseUrl). Requests carrying
+	// any other Origin header are refused.
+	AllowedOrigin string
+
+	// Files and Auth enable the file API. Without an authenticator the file
+	// routes are not mounted at all.
+	Files *files.Service
+	Auth  Authenticator
 }
 
 func NewRouter(opts Options) http.Handler {
 	r := chi.NewRouter()
 	r.Use(recoverer(opts.Logger))
+	r.Use(hostGuard(opts.AllowedHosts))
+	r.Use(originGuard(opts.AllowedOrigin))
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", health(opts))
+		if opts.Files != nil && opts.Auth != nil {
+			mountFiles(r, opts.Files, opts.Auth, opts.Logger)
+		}
 	})
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found")
 	})
+	r.MethodNotAllowed(func(w http.ResponseWriter, _ *http.Request) {
+		writeError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+	})
 	return r
+}
+
+// hostGuard refuses requests whose Host header is not expected. This blocks
+// DNS rebinding: a web page that points its own hostname at 127.0.0.1 still
+// sends that hostname, not the agent's.
+func hostGuard(allowed []string) func(http.Handler) http.Handler {
+	set := make(map[string]bool, len(allowed))
+	for _, h := range allowed {
+		set[strings.ToLower(h)] = true
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !set[strings.ToLower(r.Host)] {
+				writeError(w, http.StatusForbidden, "host_not_allowed")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// originGuard refuses requests sent by pages from other origins. Browsers
+// add Origin to cross-origin fetches and to every POST, so a foreign site
+// cannot drive the API through the user's browser.
+func originGuard(allowed string) func(http.Handler) http.Handler {
+	allowed = strings.TrimSuffix(allowed, "/")
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if origin := r.Header.Get("Origin"); origin != "" && (allowed == "" || !strings.EqualFold(origin, allowed)) {
+				writeError(w, http.StatusForbidden, "origin_not_allowed")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 type healthResponse struct {

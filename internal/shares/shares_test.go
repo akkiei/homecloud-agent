@@ -304,3 +304,36 @@ func TestCheckStored(t *testing.T) {
 		})
 	}
 }
+
+func TestStoredSharesThatBreakPolicyAreNotServed(t *testing.T) {
+	f := newFixture(t)
+	missing := f.path("E", "unplugged")
+	stored := []Share{
+		{ID: "ok", Name: "OK", Path: f.path("D", "Pictures")},
+		{ID: "win", Name: "Win", Path: f.blocked},
+		{ID: "usb", Name: "USB", Path: missing},
+	}
+	r := NewRegistry(f.registry.policy, stored, func([]Share) error { return nil })
+
+	if _, ok := r.Get("win"); ok {
+		t.Fatal("blocked stored share is served")
+	}
+	if !errors.Is(r.Rejected()["win"], ErrBlocked) {
+		t.Fatalf("Rejected = %v", r.Rejected())
+	}
+	if _, ok := r.Get("usb"); !ok {
+		t.Fatal("share on a missing drive should stay configured")
+	}
+	if got := len(r.List()); got != 2 {
+		t.Fatalf("List has %d shares, want 2", got)
+	}
+	if _, _, err := r.Resolve("/win/System32"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("Resolve into rejected share error = %v, want ErrNotFound", err)
+	}
+	if err := r.Remove("win"); err != nil {
+		t.Fatalf("Remove rejected share error = %v", err)
+	}
+	if len(r.Rejected()) != 0 {
+		t.Fatal("removed share still listed as rejected")
+	}
+}

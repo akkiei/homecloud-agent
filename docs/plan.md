@@ -445,7 +445,7 @@ Pairing again later (new laptop, rotated keys) is the same steps 2–3, run from
 V1 is about 19–24 focused days. That's a rough estimate, roughly 5–7 weeks of evenings and weekends. Each milestone ends with something you can try.
 
 - [x] **M0 · Scaffold (0.5 d):** two repos, Next.js app, Go module, CI that tests on Linux and Windows and builds the exe
-- [ ] **M1 · Agent core (4–4.5 d):** config, shares registry and add-folder policy, path guard + tests, file API (shares, list, stat, mkdir, move, trash, download with Range, read-only enforcement) on localhost. *Done so far: config, shares, path guard, health endpoint.*
+- [x] **M1 · Agent core (4–4.5 d):** config, shares registry and add-folder policy, path guard + tests, file API (shares, list, stat, mkdir, move, trash, download with Range, read-only enforcement) on localhost. *Until M2 the file API is mounted only with `-dev-no-auth`, and `/dl` takes `?path=` instead of a signed `p/exp/sig`.*
 - [ ] **M2 · Auth link (2 d):** Ed25519 keys, `/api/agent/token`, JWT verify and signed URLs on the agent, CORS
 - [ ] **M3 · Tunnel + status (2 d):** cloudflared manager, heartbeat/offline, Redis keys, `/api/status`, status pill. *Done when the phone shows Online/Offline correctly.*
 - [ ] **M4 · Login + pairing (1.5 d):** login with rate limit, optional TOTP, pair-code flow
@@ -489,3 +489,4 @@ V1 is about 19–24 focused days. That's a rough estimate, roughly 5–7 weeks o
 - Path guard uses `GetFinalPathNameByHandle` on Windows, because `filepath.EvalSymlinks` stopped following junctions in Go 1.23. The `\\?\` prefix is left to Go's `os` package.
 - Next.js 16 instead of 15; `middleware.ts` becomes `proxy.ts`. Node 22 for the web app.
 - Added a Trash page and an `audit` package to the structure, and `logout-all` to the route folders.
+- M1: stored shares that break the add-folder policy (for example after a hand edit of `config.json`) are kept in the config but never served. Every request passes a `Host` allow-list (blocks DNS rebinding) and an `Origin` check; POST bodies must be JSON. A trash batch is validated in full before anything moves.
