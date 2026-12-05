@@ -13,6 +13,7 @@ import (
 	"github.com/rs/cors"
 
 	"github.com/akkiei/homecloud-agent/internal/files"
+	"github.com/akkiei/homecloud-agent/internal/thumbs"
 )
 
 // Authenticator protects the file routes. Bearer guards API calls; SignedURL
@@ -43,6 +44,8 @@ type Options struct {
 	// Uploads serves tus uploads under /api/v1/uploads/; it is mounted
 	// behind the bearer check together with the file API.
 	Uploads http.Handler
+	// Thumbs makes image thumbnails; nil leaves them out.
+	Thumbs *thumbs.Service
 }
 
 func NewRouter(opts Options) http.Handler {
@@ -57,7 +60,7 @@ func NewRouter(opts Options) http.Handler {
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", health(opts))
 		if opts.Files != nil && opts.Auth != nil {
-			mountFiles(r, opts.Files, opts.Auth, opts.Logger)
+			mountFiles(r, opts.Files, opts.Auth, opts.Thumbs, opts.Logger)
 			if opts.Uploads != nil {
 				r.With(opts.Auth.Bearer).Handle("/uploads/*", opts.Uploads)
 			}
@@ -132,7 +135,7 @@ func corsFor(origin string) func(http.Handler) http.Handler {
 		},
 		ExposedHeaders: []string{
 			"Location", "Tus-Resumable", "Upload-Offset", "Upload-Length", "Upload-Final-Path",
-			"Content-Disposition", "Content-Range", "Content-Length",
+			"Content-Disposition", "Content-Range", "Content-Length", "Accept-Ranges",
 		},
 		MaxAge: 600,
 	}).Handler

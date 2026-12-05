@@ -61,6 +61,7 @@ foreign `Origin` or an unexpected `Host` header are refused, and CORS allows onl
 | `internal/files` | List, stat, mkdir, move (never overwrites), trash/restore/purge, download |
 | `internal/auth` | EdDSA access-token check, HMAC signed URLs, middleware |
 | `internal/secrets` | `secrets.dat`, encrypted with DPAPI on Windows |
+| `internal/thumbs` | Thumbnail and preview JPEGs (pure Go; HEIC via `ffmpeg`), 2 GB disk cache |
 | `internal/upload` | tus uploads (tusd v2), one handler per share, temp files on the share's drive |
 | `internal/tunnel` | Runs `cloudflared`, reads the public URL, restarts with backoff |
 | `internal/webapi` | Pairing, heartbeat and offline calls to the web app |
@@ -74,3 +75,4 @@ foreign `Origin` or an unexpected `Host` header are refused, and CORS allows onl
 | Config | `%APPDATA%\HomeCloud\config.json` | `~/Library/Application Support/HomeCloud/config.json` |
 | Secrets | `%APPDATA%\HomeCloud\secrets.dat` (DPAPI) | next to the config file, not encrypted |
 | Logs | `%LOCALAPPDATA%\HomeCloud\logs\agent.log` | `~/Library/Caches/HomeCloud/logs/agent.log` |
+| Thumbnails | `%LOCALAPPDATA%\HomeCloud\thumbs\` | `~/Library/Caches/HomeCloud/thumbs/` |

@@ -24,6 +24,7 @@ import (
 	"github.com/akkiei/homecloud-agent/internal/secrets"
 	"github.com/akkiei/homecloud-agent/internal/server"
 	"github.com/akkiei/homecloud-agent/internal/shares"
+	"github.com/akkiei/homecloud-agent/internal/thumbs"
 	"github.com/akkiei/homecloud-agent/internal/tunnel"
 	"github.com/akkiei/homecloud-agent/internal/upload"
 	"github.com/akkiei/homecloud-agent/internal/webapi"
@@ -32,6 +33,7 @@ import (
 const (
 	shutdownGrace      = 5 * time.Second
 	trashPurgeInterval = 6 * time.Hour
+	thumbCacheBytes    = 2 << 30
 )
 
 // agent holds the running parts of HomeCloud.
@@ -43,6 +45,7 @@ type agent struct {
 
 	files   *files.Service
 	uploads *upload.Manager
+	thumbs  *thumbs.Service
 	hosts   *server.HostList
 	authn   server.Authenticator
 	tunnel  *tunnel.Manager     // nil when not paired, no binary, -dev-no-auth or -local-only
@@ -68,6 +71,19 @@ func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, 
 	a.files = files.New(registry, logger, files.Options{
 		TrashRetention: time.Duration(cfg.TrashRetentionDays) * 24 * time.Hour,
 	})
+	ffmpeg, err := findTool(f.ffmpeg, "ffmpeg")
+	if err != nil {
+		logger.Warn("main: ffmpeg not found; HEIC photos will show an icon", "error", err)
+		ffmpeg = ""
+	}
+	if a.thumbs, err = thumbs.New(thumbs.Options{
+		CacheDir: filepath.Join(dataDir, "thumbs"),
+		MaxBytes: thumbCacheBytes,
+		FFmpeg:   ffmpeg,
+		Logger:   logger,
+	}); err != nil {
+		return nil, err
+	}
 	a.uploads = upload.New(a.files, files.UploadLimits{
 		MaxBytes:     int64(cfg.MaxUploadGB) << 30,
 		MinFreeBytes: uint64(cfg.MinFreeSpaceGB) << 30,
@@ -88,7 +104,7 @@ func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, 
 		a.beat = webapi.NewHeartbeater(webapi.NewClient(cfg.WebBaseURL), sec.AgentKey, a.heartbeatInfo, logger)
 		a.localURL = "http://" + a.addr
 	default:
-		bin, err := findCloudflared(f.cloudflared)
+		bin, err := findTool(f.cloudflared, "cloudflared")
 		if err != nil {
 			logger.Error("main: cloudflared not found; the agent is reachable only on this computer", "error", err)
 			break
@@ -143,6 +159,7 @@ func (a *agent) run(ctx context.Context) error {
 			Files:         a.files,
 			Auth:          a.authn,
 			Uploads:       a.uploads,
+			Thumbs:        a.thumbs,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
@@ -162,6 +179,7 @@ func (a *agent) run(ctx context.Context) error {
 	}
 	start(func(c context.Context) { purgeTrash(c, a.files, a.logger) })
 	start(func(c context.Context) { cleanUploads(c, a.uploads, a.logger) })
+	start(func(c context.Context) { every(c, time.Hour, a.thumbs.Prune) })
 	if a.beat != nil {
 		start(a.beat.Run)
 	}
@@ -193,13 +211,12 @@ func (a *agent) run(ctx context.Context) error {
 	return serveErr
 }
 
-// findCloudflared prefers an explicit path, then bin\cloudflared.exe next to
-// the agent (where the installer puts it), then PATH.
-func findCloudflared(explicit string) (string, error) {
+// findTool prefers an explicit path, then bin\<name>.exe next to the agent
+// (where the installer puts it), then PATH.
+func findTool(explicit, name string) (string, error) {
 	if explicit != "" {
 		return explicit, nil
 	}
-	name := "cloudflared"
 	if runtime.GOOS == "windows" {
 		name += ".exe"
 	}
@@ -293,6 +310,20 @@ func newAuthenticator(cfg config.Config, sec secrets.Secrets, devNoAuth bool, lo
 	}
 	verifier := auth.NewTokenVerifier(pub, strings.TrimSuffix(cfg.WebBaseURL, "/"))
 	return auth.New(verifier, signer, logger), nil
+}
+
+// every runs fn now and then at each interval until ctx ends.
+func every(ctx context.Context, interval time.Duration, fn func()) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		fn()
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
 }
 
 func cleanUploads(ctx context.Context, m *upload.Manager, logger *slog.Logger) {

@@ -27,6 +27,7 @@ type flags struct {
 	devNoAuth   bool
 	localOnly   bool
 	cloudflared string
+	ffmpeg      string
 	pairURL     string
 	pairCode    string
 }
@@ -38,6 +39,7 @@ func parseFlags() flags {
 	flag.BoolVar(&f.devNoAuth, "dev-no-auth", false, "skip access-token checks; the tunnel is not started (localhost development only)")
 	flag.BoolVar(&f.localOnly, "local-only", false, "skip cloudflared and report http://127.0.0.1:<port> to the site (local development with a local site)")
 	flag.StringVar(&f.cloudflared, "cloudflared", "", "path to cloudflared (default: bin\\cloudflared.exe next to the agent, then PATH)")
+	flag.StringVar(&f.ffmpeg, "ffmpeg", "", "path to ffmpeg for HEIC thumbnails (default: bin\\ffmpeg.exe next to the agent, then PATH)")
 	flag.StringVar(&f.pairURL, "pair-url", "", "pair with this HomeCloud site (use with -pair-code) and exit")
 	flag.StringVar(&f.pairCode, "pair-code", "", "8-character code from Settings → Pair laptop on the site")
 	flag.Parse()

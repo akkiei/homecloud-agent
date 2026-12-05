@@ -65,6 +65,7 @@ type Entry struct {
 	// Signed links, added by the HTTP layer for files.
 	DownloadURL string `json:"downloadUrl,omitempty"`
 	PreviewURL  string `json:"previewUrl,omitempty"`
+	ThumbURL    string `json:"thumbUrl,omitempty"`
 }
 
 type ShareInfo struct {
