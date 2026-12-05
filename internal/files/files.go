@@ -61,6 +61,9 @@ type Entry struct {
 	Size     int64     `json:"size"`
 	Modified time.Time `json:"modified"`
 	Mime     string    `json:"mime,omitempty"`
+	// Signed links, added by the HTTP layer for files.
+	DownloadURL string `json:"downloadUrl,omitempty"`
+	PreviewURL  string `json:"previewUrl,omitempty"`
 }
 
 type ShareInfo struct {

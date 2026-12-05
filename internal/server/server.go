@@ -9,15 +9,18 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/rs/cors"
 
 	"github.com/akkiei/homecloud-agent/internal/files"
 )
 
 // Authenticator protects the file routes. Bearer guards API calls; SignedURL
-// guards links that browsers fetch without headers (downloads, thumbnails).
+// guards links that browsers fetch without headers (downloads, thumbnails);
+// SignURL creates those links.
 type Authenticator interface {
 	Bearer(next http.Handler) http.Handler
 	SignedURL(op string) func(next http.Handler) http.Handler
+	SignURL(op, path string) string
 }
 
 type Options struct {
@@ -44,6 +47,9 @@ func NewRouter(opts Options) http.Handler {
 	r.Use(recoverer(opts.Logger))
 	r.Use(hostGuard(opts.AllowedHosts))
 	r.Use(originGuard(opts.AllowedOrigin))
+	if opts.AllowedOrigin != "" {
+		r.Use(corsFor(opts.AllowedOrigin))
+	}
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Get("/health", health(opts))
@@ -77,6 +83,24 @@ func hostGuard(allowed []string) func(http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// corsFor lets the web app call the agent from the browser. The tus upload
+// headers are listed now so M6 needs no CORS change.
+func corsFor(origin string) func(http.Handler) http.Handler {
+	return cors.New(cors.Options{
+		AllowedOrigins: []string{strings.TrimSuffix(origin, "/")},
+		AllowedMethods: []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPatch, http.MethodDelete},
+		AllowedHeaders: []string{
+			"Authorization", "Content-Type",
+			"Tus-Resumable", "Upload-Length", "Upload-Metadata", "Upload-Offset", "Upload-Defer-Length", "Upload-Concat",
+		},
+		ExposedHeaders: []string{
+			"Location", "Tus-Resumable", "Upload-Offset", "Upload-Length",
+			"Content-Disposition", "Content-Range", "Content-Length",
+		},
+		MaxAge: 600,
+	}).Handler
 }
 
 // originGuard refuses requests sent by pages from other origins. Browsers
