@@ -42,7 +42,9 @@ go run ./cmd/homecloud -config dev/config.json -console
 
 The agent starts `cloudflared` (from `bin\cloudflared.exe` next to the exe, `-cloudflared <path>`,
 or `PATH`) and sends a heartbeat every 60 s with the tunnel URL. On quit it reports offline.
-`-dev-no-auth` turns access-token checks off and never starts the tunnel.
+`-dev-no-auth` turns access-token checks off and never starts the tunnel. `-local-only` skips
+`cloudflared` and advertises `http://127.0.0.1:8787` instead, so a local site in a browser on the
+same computer can use the agent (development builds of the site accept that address).
 
 API calls need an access token from the web app (`pnpm -s dev-token` prints one). Downloads use
 the signed `downloadUrl` from listings. POST bodies must be `application/json`. Requests with a

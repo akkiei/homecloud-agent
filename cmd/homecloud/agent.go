@@ -43,8 +43,10 @@ type agent struct {
 	files  *files.Service
 	hosts  *server.HostList
 	authn  server.Authenticator
-	tunnel *tunnel.Manager     // nil when not paired, no binary, or -dev-no-auth
-	beat   *webapi.Heartbeater // nil when the tunnel is nil
+	tunnel *tunnel.Manager     // nil when not paired, no binary, -dev-no-auth or -local-only
+	beat   *webapi.Heartbeater // nil when the agent is not advertised
+	// localURL is advertised instead of a tunnel URL with -local-only.
+	localURL string
 }
 
 func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, logger *slog.Logger) (*agent, error) {
@@ -75,6 +77,10 @@ func newAgent(cfg config.Config, cfgPath, secretsPath, dataDir string, f flags, 
 		logger.Warn("main: tunnel not started because -dev-no-auth is set")
 	case !paired:
 		logger.Info("main: not paired; tunnel not started")
+	case f.localOnly:
+		logger.Warn("main: -local-only: no tunnel; advertising the loopback address to the site")
+		a.beat = webapi.NewHeartbeater(webapi.NewClient(cfg.WebBaseURL), sec.AgentKey, a.heartbeatInfo, logger)
+		a.localURL = "http://" + a.addr
 	default:
 		bin, err := findCloudflared(f.cloudflared)
 		if err != nil {
@@ -148,9 +154,13 @@ func (a *agent) run(ctx context.Context) error {
 		go func() { defer wg.Done(); fn(bg) }()
 	}
 	start(func(c context.Context) { purgeTrash(c, a.files, a.logger) })
-	if a.tunnel != nil {
+	if a.beat != nil {
 		start(a.beat.Run)
+	}
+	if a.tunnel != nil {
 		start(a.tunnel.Run)
+	} else if a.localURL != "" {
+		a.beat.SetURL(a.localURL)
 	}
 
 	var serveErr error
